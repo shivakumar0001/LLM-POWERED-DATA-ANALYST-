@@ -1,0 +1,13 @@
+country,product,sales,date,category
+USA,Laptop,15000,2024-01-15,Electronics
+UK,Phone,8000,2024-01-16,Electronics
+India,Tablet,12000,2024-01-17,Electronics
+USA,Laptop,18000,2024-02-15,Electronics
+UK,Phone,9500,2024-02-16,Electronics
+India,Tablet,14000,2024-02-17,Electronics
+USA,Headphones,3000,2024-01-20,Accessories
+UK,Charger,1500,2024-01-21,Accessories
+India,Case,2000,2024-01-22,Accessories
+USA,Monitor,7000,2024-03-10,Electronics
+UK,Keyboard,2500,2024-03-11,Accessories
+India,Mouse,1800,2024-03-12,Accessories
