@@ -43,46 +43,39 @@ def _card(title, value, delta=None, color="#6366f1"):
     {delta_html}</div>"""
 
 def _live_stream():
+    """Controls panel — outside fragment so settings persist."""
     st.markdown("### 📡 Live Streaming Dashboard")
     c1,c2,c3,c4 = st.columns(4)
-    speed = c1.slider("Speed (sec)", 0.3, 4.0, 1.0, 0.1)
-    points = c2.slider("Window", 20, 150, 60)
-    chart_type = c3.selectbox("Chart", ["Line","Area","Bar","Candlestick"])
-    show_bands = c4.toggle("Bollinger Bands", value=True)
-    auto_run = st.toggle("▶ Start Live Stream", value=False)
-    placeholder = st.empty()
-    metric_row = st.empty()
-    alert_row = st.empty()
+    speed  = c1.slider("Refresh (sec)", 1, 10, 2, 1, key="ls_speed")
+    points = c2.slider("Window", 20, 150, 60, key="ls_points")
+    chart_type = c3.selectbox("Chart", ["Line","Area","Bar","Candlestick"], key="ls_chart")
+    show_bands = c4.toggle("Bollinger Bands", value=True, key="ls_bands")
+    auto_run   = st.toggle("▶ Start Live Stream", value=False, key="ls_run")
 
-    if "stream_data" not in st.session_state:
-        st.session_state.stream_data = {
-            "t": list(range(points)),
-            "v1": list(np.random.normal(100,15,points)),
-            "v2": list(np.random.normal(80,12,points)),
-            "v3": list(np.random.normal(60,10,points)),
-            "open": list(np.random.normal(100,10,points)),
-            "high": list(np.random.normal(110,10,points)),
-            "low":  list(np.random.normal(90,10,points)),
-            "close":list(np.random.normal(100,10,points)),
-        }
-
+    from services.stream_service import StreamService
     if auto_run:
-        sd = st.session_state.stream_data
-        last_close = sd["close"][-1]
-        new_open = last_close
-        new_close = last_close + random.gauss(0, 5)
-        new_high = max(new_open, new_close) + abs(random.gauss(0, 3))
-        new_low  = min(new_open, new_close) - abs(random.gauss(0, 3))
-        sd["t"].append(sd["t"][-1]+1)
-        sd["v1"].append(sd["v1"][-1]+random.gauss(0,8))
-        sd["v2"].append(sd["v2"][-1]+random.gauss(0,6))
-        sd["v3"].append(sd["v3"][-1]+random.gauss(0,5))
-        sd["open"].append(new_open); sd["close"].append(new_close)
-        sd["high"].append(new_high); sd["low"].append(new_low)
-        for k in sd: sd[k] = sd[k][-points:]
+        StreamService.start(interval=1.0)
+    else:
+        StreamService.stop()
+
+    # ── Fragment: only this block reruns on each tick — no full-page blink ──
+    @st.fragment(run_every=speed if auto_run else None)
+    def _chart_fragment():
+        StreamService.seed_if_empty(points)
+        sd = StreamService.get_data(window=points)
         df_s = pd.DataFrame(sd)
         colors = ["#6366f1","#10b981","#f59e0b"]
         labels = ["Revenue","Profit","Customers"]
+
+        if not auto_run:
+            st.info("Toggle 'Start Live Stream' to begin. Bollinger Bands show volatility zones.")
+            fig = px.line(df_s,x="t",y=["v1","v2","v3"],
+                color_discrete_sequence=colors,
+                template="plotly_dark",height=400,title="Preview (paused)")
+            fig.update_layout(paper_bgcolor="rgba(15,12,41,0.97)",plot_bgcolor="rgba(15,12,41,0.85)")
+            st.plotly_chart(fig,use_container_width=True,config=_PCFG)
+            return
+
         fig = go.Figure()
         if chart_type == "Candlestick":
             fig.add_trace(go.Candlestick(x=df_s["t"],open=df_s["open"],high=df_s["high"],
@@ -96,39 +89,34 @@ def _live_stream():
                 elif chart_type=="Area":
                     fig.add_trace(go.Scatter(x=df_s["t"],y=df_s[col],name=labels[i],
                         fill="tozeroy",line=dict(color=colors[i]),
-                        fillcolor=colors[i].replace(")",",0.15)").replace("rgb","rgba") if "rgb" in colors[i] else colors[i]+"26"))
+                        fillcolor=f"rgba({int(colors[i][1:3],16)},{int(colors[i][3:5],16)},{int(colors[i][5:7],16)},0.15)"))
                 else:
                     fig.add_trace(go.Bar(x=df_s["t"],y=df_s[col],name=labels[i],marker_color=colors[i]))
             if show_bands and chart_type in ["Line","Area"]:
                 s = pd.Series(sd["v1"])
-                ma = s.rolling(10,min_periods=1).mean()
+                ma  = s.rolling(10,min_periods=1).mean()
                 std = s.rolling(10,min_periods=1).std().fillna(0)
-                fig.add_trace(go.Scatter(x=df_s["t"],y=ma+2*std,line=dict(width=0,color="#6366f1"),showlegend=False))
+                fig.add_trace(go.Scatter(x=df_s["t"],y=ma+2*std,line=dict(width=0),showlegend=False))
                 fig.add_trace(go.Scatter(x=df_s["t"],y=ma-2*std,fill="tonexty",
-                    fillcolor="rgba(99,102,241,0.1)",line=dict(width=0,color="#6366f1"),name="BB Band"))
+                    fillcolor="rgba(99,102,241,0.1)",line=dict(width=0),name="BB Band"))
+
         fig.update_layout(template="plotly_dark",height=420,title="⚡ Live Data Stream",
             paper_bgcolor="rgba(15,12,41,0.97)",plot_bgcolor="rgba(15,12,41,0.85)",
             margin=dict(l=20,r=20,t=50,b=20),legend=dict(orientation="h",y=-0.15))
-        placeholder.plotly_chart(fig,use_container_width=True,config=_PCFG)
-        with metric_row.container():
-            c1,c2,c3,c4 = st.columns(4)
-            c1.metric("Revenue",f"{sd['v1'][-1]:.1f}",f"{sd['v1'][-1]-sd['v1'][-2]:.1f}")
-            c2.metric("Profit",f"{sd['v2'][-1]:.1f}",f"{sd['v2'][-1]-sd['v2'][-2]:.1f}")
-            c3.metric("Customers",f"{sd['v3'][-1]:.1f}",f"{sd['v3'][-1]-sd['v3'][-2]:.1f}")
-            c4.metric("Volatility",f"{float(pd.Series(sd['v1']).std()):.2f}")
-        z = (sd["v1"][-1]-np.mean(sd["v1"]))/max(np.std(sd["v1"]),1e-9)
+        st.plotly_chart(fig,use_container_width=True,config=_PCFG)
+
+        v1,v2,v3 = sd["v1"],sd["v2"],sd["v3"]
+        mc1,mc2,mc3,mc4 = st.columns(4)
+        mc1.metric("Revenue",   f"{v1[-1]:.1f}", f"{v1[-1]-v1[-2]:.1f}" if len(v1)>1 else "")
+        mc2.metric("Profit",    f"{v2[-1]:.1f}", f"{v2[-1]-v2[-2]:.1f}" if len(v2)>1 else "")
+        mc3.metric("Customers", f"{v3[-1]:.1f}", f"{v3[-1]-v3[-2]:.1f}" if len(v3)>1 else "")
+        mc4.metric("Volatility",f"{float(pd.Series(v1).std()):.2f}")
+
+        z = (v1[-1]-np.mean(v1))/max(np.std(v1),1e-9)
         if abs(z)>2.5:
-            alert_row.error(f"🚨 Anomaly detected! Revenue z-score = {z:.2f}")
-        time.sleep(speed)
-        st.rerun()
-    else:
-        st.info("Toggle 'Start Live Stream' to begin. Bollinger Bands show volatility zones.")
-        df_s = pd.DataFrame(st.session_state.stream_data)
-        fig = px.line(df_s,x="t",y=["v1","v2","v3"],
-            color_discrete_sequence=["#6366f1","#10b981","#f59e0b"],
-            template="plotly_dark",height=400,title="Preview (paused)")
-        fig.update_layout(paper_bgcolor="rgba(15,12,41,0.97)",plot_bgcolor="rgba(15,12,41,0.85)")
-        placeholder.plotly_chart(fig,use_container_width=True,config=_PCFG)
+            st.error(f"🚨 Anomaly detected! Revenue z-score = {z:.2f}")
+
+    _chart_fragment()
 
 def _auto_dashboard():
     st.markdown("### 🤖 Smart Auto Dashboard")
@@ -742,6 +730,252 @@ def _statistical():
     except Exception as e:
         st.error(f"Plot error: {e}")
 
+def _traffic_monitor():
+    """Real-time website traffic & application usage monitor."""
+    st.markdown("### 🌐 Real-Time Traffic & Application Monitor")
+
+    # ── Controls ──────────────────────────────────────────────────────────────
+    tc1, tc2, tc3, tc4 = st.columns(4)
+    time_range  = tc1.selectbox("Time Range", ["Last 1 min","Last 5 min","Last 15 min","Last 1 hr"], key="tm_range")
+    auto_run    = tc2.toggle("▶ Live Monitor", value=False, key="tm_run")
+    refresh_sec = tc3.slider("Refresh (sec)", 1, 10, 2, key="tm_refresh")
+    show_table  = tc4.toggle("Show Event Log", value=True, key="tm_table")
+
+    SOURCES = ["Web App","Mobile API","Azure","Mixpanel","Salesforce"]
+    SEVERITIES = ["Info","Medium","High","Critical"]
+    SEV_COLORS = {"Info":"#22c55e","Medium":"#f59e0b","High":"#f97316","Critical":"#ef4444"}
+    COUNTRIES = [
+        ("US",37.09,-95.71),("IN",20.59,78.96),("GB",55.37,-3.43),
+        ("DE",51.16,10.45),("JP",36.20,138.25),("BR",-14.23,-51.92),
+        ("AU",-25.27,133.77),("CA",56.13,-106.34),("FR",46.22,2.21),
+        ("SG",1.35,103.82),("ZA",-30.55,22.93),("MX",23.63,-102.55),
+    ]
+
+    # ── Generate / update traffic state ───────────────────────────────────────
+    n_window = {"Last 1 min":60,"Last 5 min":300,"Last 15 min":900,"Last 1 hr":3600}[time_range]
+
+    if "tm_events" not in st.session_state:
+        st.session_state["tm_events"] = []
+        st.session_state["tm_throughput"] = {s: [] for s in SOURCES}
+        st.session_state["tm_tick"] = 0
+
+    if auto_run:
+        # Add new events
+        now = pd.Timestamp.now()
+        for _ in range(random.randint(8, 25)):
+            src = random.choice(SOURCES)
+            sev = random.choices(SEVERITIES, weights=[50,30,15,5])[0]
+            country, lat, lon = random.choice(COUNTRIES)
+            st.session_state["tm_events"].append({
+                "time": now - pd.Timedelta(seconds=random.uniform(0, 5)),
+                "source": src,
+                "severity": sev,
+                "ip": f"{random.randint(1,254)}.{random.randint(0,254)}.{random.randint(0,254)}.{random.randint(1,254)}",
+                "country": country, "lat": lat, "lon": lon,
+                "bytes": random.randint(200, 8000),
+                "status": random.choices([200,200,200,301,404,500], weights=[60,10,10,8,8,4])[0],
+                "path": random.choice(["/","/ api/data","/login","/dashboard","/upload","/api/ml","/static"]),
+            })
+        # Update throughput per source
+        for s in SOURCES:
+            eps = random.randint(5000, 80000)
+            st.session_state["tm_throughput"][s].append(eps)
+            if len(st.session_state["tm_throughput"][s]) > 60:
+                st.session_state["tm_throughput"][s].pop(0)
+        st.session_state["tm_tick"] += 1
+        # Trim old events
+        cutoff = pd.Timestamp.now() - pd.Timedelta(seconds=n_window)
+        st.session_state["tm_events"] = [
+            e for e in st.session_state["tm_events"] if e["time"] >= cutoff
+        ][-500:]
+
+    events = st.session_state.get("tm_events", [])
+    throughput = st.session_state.get("tm_throughput", {s: [] for s in SOURCES})
+
+    if not events:
+        st.info("Toggle 'Live Monitor' to start receiving traffic data.")
+        return
+
+    df_ev = pd.DataFrame(events)
+
+    # ── KPI row ───────────────────────────────────────────────────────────────
+    k1, k2, k3, k4, k5 = st.columns(5)
+    total_req  = len(df_ev)
+    active_ips = df_ev["ip"].nunique()
+    error_rate = round(len(df_ev[df_ev["status"] >= 400]) / max(total_req, 1) * 100, 1)
+    high_sev   = len(df_ev[df_ev["severity"].isin(["High","Critical"])])
+    avg_bytes  = int(df_ev["bytes"].mean())
+
+    k1.metric("Total Requests",  f"{total_req:,}")
+    k2.metric("Active IPs",      f"{active_ips:,}")
+    k3.metric("Error Rate",      f"{error_rate}%",
+              delta="⚠️ high" if error_rate > 5 else "✅ normal",
+              delta_color="inverse" if error_rate > 5 else "normal")
+    k4.metric("High/Critical",   f"{high_sev:,}",
+              delta="🚨 alert" if high_sev > 20 else "✅ ok",
+              delta_color="inverse" if high_sev > 20 else "normal")
+    k5.metric("Avg Payload",     f"{avg_bytes:,} B")
+
+    st.divider()
+
+    # ── Row 1: Event Timeline + World Map ─────────────────────────────────────
+    row1_c1, row1_c2 = st.columns([3, 2], gap="medium")
+
+    with row1_c1:
+        st.markdown("**📅 Event Timeline by Source & Severity**")
+        fig_tl = go.Figure()
+        for src in SOURCES:
+            src_df = df_ev[df_ev["source"] == src].copy()
+            if src_df.empty:
+                continue
+            for sev in SEVERITIES:
+                sdf = src_df[src_df["severity"] == sev]
+                if sdf.empty:
+                    continue
+                fig_tl.add_trace(go.Scatter(
+                    x=sdf["time"], y=[src] * len(sdf),
+                    mode="markers",
+                    marker=dict(
+                        color=SEV_COLORS[sev],
+                        size=8 if sev in ("High","Critical") else 5,
+                        symbol="circle",
+                        opacity=0.85,
+                        line=dict(width=0),
+                    ),
+                    name=f"{src} · {sev}",
+                    hovertemplate=f"<b>{src}</b><br>Severity: {sev}<br>IP: %{{customdata[0]}}<br>Status: %{{customdata[1]}}<br>Path: %{{customdata[2]}}<extra></extra>",
+                    customdata=sdf[["ip","status","path"]].values,
+                    showlegend=False,
+                ))
+        fig_tl.update_layout(
+            template="plotly_dark", height=320,
+            paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+            margin=dict(l=10,r=10,t=10,b=10),
+            xaxis=dict(showgrid=True, gridcolor="rgba(255,255,255,0.06)"),
+            yaxis=dict(showgrid=False),
+        )
+        st.plotly_chart(fig_tl, use_container_width=True, config=_PCFG)
+
+    with row1_c2:
+        st.markdown("**🌍 Live Traffic Map**")
+        geo_df = df_ev.groupby(["country","lat","lon"]).size().reset_index(name="requests")
+        fig_map = px.scatter_geo(
+            geo_df, lat="lat", lon="lon", size="requests",
+            color="requests", hover_name="country",
+            color_continuous_scale="Reds",
+            projection="natural earth",
+            height=320,
+        )
+        fig_map.update_layout(
+            template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)",
+            margin=dict(l=0,r=0,t=0,b=0),
+            geo=dict(bgcolor="rgba(0,0,0,0)",
+                     showland=True, landcolor="#1a1f2e",
+                     showocean=True, oceancolor="#0d1117",
+                     showcountries=True, countrycolor="#2a2f3a"),
+            coloraxis_showscale=False,
+        )
+        st.plotly_chart(fig_map, use_container_width=True, config=_PCFG)
+
+    st.divider()
+
+    # ── Row 2: Throughput streams + Status distribution ───────────────────────
+    row2_c1, row2_c2 = st.columns([3, 2], gap="medium")
+
+    with row2_c1:
+        st.markdown("**⚡ Throughput per Source (events/sec)**")
+        src_colors = ["#ef4444","#f97316","#6366f1","#8b5cf6","#22c55e"]
+        fig_tp = go.Figure()
+        for i, src in enumerate(SOURCES):
+            vals = throughput.get(src, [])
+            if not vals:
+                continue
+            fig_tp.add_trace(go.Scatter(
+                x=list(range(len(vals))), y=vals,
+                name=src, mode="lines",
+                line=dict(color=src_colors[i], width=2),
+                fill="tozeroy",
+                fillcolor=f"rgba({int(src_colors[i][1:3],16)},{int(src_colors[i][3:5],16)},{int(src_colors[i][5:7],16)},0.08)",
+            ))
+        fig_tp.update_layout(
+            template="plotly_dark", height=260,
+            paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+            margin=dict(l=10,r=10,t=10,b=10),
+            legend=dict(orientation="h", y=-0.2),
+            xaxis=dict(showgrid=False, showticklabels=False),
+            yaxis=dict(showgrid=True, gridcolor="rgba(255,255,255,0.06)"),
+        )
+        st.plotly_chart(fig_tp, use_container_width=True, config=_PCFG)
+
+        # Throughput KPI cards
+        tp_cols = st.columns(len(SOURCES))
+        for i, src in enumerate(SOURCES):
+            vals = throughput.get(src, [0])
+            tp_cols[i].metric(src, f"{vals[-1]:,}", "eps")
+
+    with row2_c2:
+        st.markdown("**📊 Severity & Status Breakdown**")
+        sev_counts = df_ev["severity"].value_counts().reset_index()
+        sev_counts.columns = ["severity","count"]
+        sev_counts["color"] = sev_counts["severity"].map(SEV_COLORS)
+        fig_sev = px.bar(
+            sev_counts, x="severity", y="count",
+            color="severity",
+            color_discrete_map=SEV_COLORS,
+            template="plotly_dark", height=130,
+            title="Severity Distribution",
+        )
+        fig_sev.update_layout(
+            paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+            margin=dict(l=10,r=10,t=30,b=10), showlegend=False,
+        )
+        st.plotly_chart(fig_sev, use_container_width=True, config=_PCFG)
+
+        status_counts = df_ev["status"].value_counts().reset_index()
+        status_counts.columns = ["status","count"]
+        status_counts["color"] = status_counts["status"].apply(
+            lambda s: "#22c55e" if s < 300 else ("#f59e0b" if s < 400 else "#ef4444")
+        )
+        fig_st = px.pie(
+            status_counts, names="status", values="count",
+            color="status",
+            color_discrete_map={str(r["status"]): r["color"] for _, r in status_counts.iterrows()},
+            template="plotly_dark", height=130, hole=0.5,
+            title="HTTP Status Codes",
+        )
+        fig_st.update_layout(
+            paper_bgcolor="rgba(0,0,0,0)",
+            margin=dict(l=10,r=10,t=30,b=0),
+            legend=dict(font=dict(size=10)),
+        )
+        st.plotly_chart(fig_st, use_container_width=True, config=_PCFG)
+
+    # ── Event log table ───────────────────────────────────────────────────────
+    if show_table:
+        st.divider()
+        st.markdown("**📋 Live Event Log**")
+        log_df = df_ev.sort_values("time", ascending=False).head(50).copy()
+        log_df["time"] = log_df["time"].dt.strftime("%H:%M:%S.%f").str[:-3]
+        log_df["sev_color"] = log_df["severity"].map(SEV_COLORS)
+        st.dataframe(
+            log_df[["time","severity","source","ip","country","status","path","bytes"]],
+            use_container_width=True,
+            height=280,
+            column_config={
+                "severity": st.column_config.TextColumn("Severity", width="small"),
+                "status":   st.column_config.NumberColumn("Status", format="%d"),
+                "bytes":    st.column_config.NumberColumn("Bytes", format="%d B"),
+            }
+        )
+
+    # ── Auto-refresh ──────────────────────────────────────────────────────────
+    if auto_run:
+        @st.fragment(run_every=refresh_sec)
+        def _refresh():
+            pass
+        _refresh()
+
+
 def run():
     st.markdown("""
     <style>
@@ -787,16 +1021,17 @@ def run():
     """,unsafe_allow_html=True)
     if st.session_state.get("df") is None:
         st.info("💡 No dataset uploaded — showing demo data. Upload from the sidebar to use your own.")
-    tabs=st.tabs(["📡 Live Stream","🤖 Auto Dashboard","🧠 AI Insights","🚨 Anomaly Viz",
+    tabs=st.tabs(["🌐 Traffic Monitor","📡 Live Stream","🤖 Auto Dashboard","🧠 AI Insights","🚨 Anomaly Viz",
         "⏪ Data Replay","💡 Chart Recommender","🌐 3D Analytics","📖 Story Mode",
         "🌍 Geo Dashboard","📐 Statistical"])
-    with tabs[0]: _live_stream()
-    with tabs[1]: _auto_dashboard()
-    with tabs[2]: _ai_insights()
-    with tabs[3]: _anomaly_viz()
-    with tabs[4]: _data_replay()
-    with tabs[5]: _chart_recommender()
-    with tabs[6]: _3d_analytics()
-    with tabs[7]: _story_mode()
-    with tabs[8]: _geo_dashboard()
-    with tabs[9]: _statistical()
+    with tabs[0]: _traffic_monitor()
+    with tabs[1]: _live_stream()
+    with tabs[2]: _auto_dashboard()
+    with tabs[3]: _ai_insights()
+    with tabs[4]: _anomaly_viz()
+    with tabs[5]: _data_replay()
+    with tabs[6]: _chart_recommender()
+    with tabs[7]: _3d_analytics()
+    with tabs[8]: _story_mode()
+    with tabs[9]: _geo_dashboard()
+    with tabs[10]: _statistical()

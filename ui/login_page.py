@@ -7,6 +7,21 @@ from app_platform.auth.register import register_user
 load_dotenv()
 
 
+def _set_auth(token: str, user: dict):
+    """Set auth token in session state AND persist to browser cookie."""
+    import time
+    st.session_state["auth_token"] = token
+    st.session_state["current_user"] = user
+    st.session_state["_session_validated_at"] = time.time()
+    # Write cookie so token survives browser refresh
+    try:
+        import extra_streamlit_components as stx
+        _cm = stx.CookieManager(key="_cm_login")
+        _cm.set("auth_token", token, max_age=60 * 60 * 24 * 7)  # 7 days
+    except Exception:
+        pass
+
+
 def _oauth_configured(provider: str) -> bool:
     keys = {
         "google": ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"),
@@ -28,10 +43,7 @@ def _handle_oauth_result(token, provider: str):
         from app_platform.auth.oauth_handler import fetch_google_user, fetch_github_user
         fetchers = {"google": fetch_google_user, "github": fetch_github_user}
         auth_token, user = fetchers[provider](token)
-        import time
-        st.session_state["auth_token"] = auth_token
-        st.session_state["current_user"] = user
-        st.session_state["_session_validated_at"] = time.time()
+        _set_auth(auth_token, user)
         st.rerun()
     except Exception as e:
         st.error(f"OAuth error: {e}")
@@ -48,69 +60,125 @@ def _is_rerun(e) -> bool:
     return "Rerun" in t or "StopException" in t or "RerunData" in str(e)[:60]
 
 
-def _render_oauth_buttons(key_suffix: str):
-    from app_platform.auth.oauth_handler import get_google_oauth, get_github_oauth
+def _build_google_url(state: str, redirect_uri: str) -> str:
+    import urllib.parse
+    client_id = os.getenv("GOOGLE_CLIENT_ID", "")
+    params = {
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "openid email profile",
+        "state": state,
+        "prompt": "select_account",
+        "access_type": "offline",
+    }
+    return "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(params)
 
+
+def _build_github_url(state: str, redirect_uri: str) -> str:
+    import urllib.parse
+    client_id = os.getenv("GITHUB_CLIENT_ID", "")
+    params = {
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "scope": "read:user user:email",
+        "state": state,
+    }
+    return "https://github.com/login/oauth/authorize?" + urllib.parse.urlencode(params)
+
+
+def _exchange_code(provider: str, code: str, state: str, redirect_uri: str):
+    """Exchange auth code for token and return (auth_token, user) tuple."""
+    import httpx
+    if provider == "google":
+        resp = httpx.post("https://oauth2.googleapis.com/token", data={
+            "code": code,
+            "client_id": os.getenv("GOOGLE_CLIENT_ID"),
+            "client_secret": os.getenv("GOOGLE_CLIENT_SECRET"),
+            "redirect_uri": redirect_uri,
+            "grant_type": "authorization_code",
+        }, timeout=15)
+        if resp.status_code != 200:
+            raise ValueError(f"Google token exchange failed: {resp.text[:300]}")
+        from app_platform.auth.oauth_handler import fetch_google_user
+        return fetch_google_user(resp.json())
+    else:
+        resp = httpx.post(
+            "https://github.com/login/oauth/access_token",
+            data={
+                "code": code,
+                "client_id": os.getenv("GITHUB_CLIENT_ID"),
+                "client_secret": os.getenv("GITHUB_CLIENT_SECRET"),
+                "redirect_uri": redirect_uri,
+            },
+            headers={"Accept": "application/json"},
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            raise ValueError(f"GitHub token exchange failed: {resp.text[:300]}")
+        token_data = resp.json()
+        if "error" in token_data:
+            raise ValueError(f"GitHub error: {token_data.get('error_description', token_data['error'])}")
+        from app_platform.auth.oauth_handler import fetch_github_user
+        return fetch_github_user(token_data)
+
+
+def _render_oauth_buttons(key_suffix: str):
+    import secrets as _secrets
     REDIRECT_URI = "http://localhost:8501"
 
-    # Clear stale OAuth state params on fresh render
+    # ── Handle OAuth callback (code returned in URL after provider redirect) ──
     qp = st.query_params.to_dict()
-    if "code" in qp and "state" not in qp:
-        st.query_params.clear()
+    code  = qp.get("code", "")
+    state = qp.get("state", "")  # format: "provider:randomstate"
+
+    if code and state and ":" in state:
+        provider_from_state = state.split(":")[0]
+        if provider_from_state in ("google", "github"):
+            try:
+                with st.spinner(f"Signing in with {provider_from_state.title()}..."):
+                    auth_token, user = _exchange_code(
+                        provider_from_state, code, state, REDIRECT_URI
+                    )
+                st.query_params.clear()
+                _set_auth(auth_token, user)
+                st.rerun()
+            except Exception as _e:
+                st.error(f"OAuth sign-in failed: {_e}")
+                st.query_params.clear()
+        else:
+            st.query_params.clear()
 
     st.markdown("""
     <div style='text-align:center;font-size:.68rem;font-weight:700;letter-spacing:2px;
-        color:rgba(255,255,255,.25);text-transform:uppercase;margin-bottom:.8rem'>
+        color:rgba(255,255,255,.35);text-transform:uppercase;margin-bottom:.6rem'>
         ── Continue with ──
     </div>""", unsafe_allow_html=True)
 
     oc1, oc2 = st.columns(2)
+
     with oc1:
         if _oauth_configured("google"):
-            try:
-                oauth = get_google_oauth()
-                result = oauth.authorize_button(
-                    name="Google", icon="https://www.google.com/favicon.ico",
-                    redirect_uri=REDIRECT_URI, scope="openid email profile",
-                    key=f"google_{key_suffix}", use_container_width=True,
-                    extras_params={"prompt": "select_account"},
-                )
-                if result and result.get("token"):
-                    _handle_oauth_result(result["token"], "google")
-            except BaseException as _e:
-                if _is_rerun(_e):
-                    raise
-                if _is_state_error(_e):
-                    st.query_params.clear()
-                    st.rerun()
-                else:
-                    st.error(f"Google OAuth error: {_e}")
+            _state = f"google:{_secrets.token_urlsafe(12)}"
+            _url   = _build_google_url(_state, REDIRECT_URI)
+            # Store provider as fallback in case state param is stripped
+            if st.link_button("🔵  Google", url=_url, use_container_width=True):
+                st.session_state["_oauth_provider_pending"] = "google"
         else:
-            if st.button("🔵 Google", use_container_width=True, key=f"g_{key_suffix}"):
-                st.warning("Configure GOOGLE_CLIENT_ID in .env")
+            st.button("🔵  Google", use_container_width=True,
+                      key=f"g_{key_suffix}", disabled=True,
+                      help="Configure GOOGLE_CLIENT_ID in .env")
 
     with oc2:
         if _oauth_configured("github"):
-            try:
-                oauth = get_github_oauth()
-                result = oauth.authorize_button(
-                    name="GitHub", icon="https://github.com/favicon.ico",
-                    redirect_uri=REDIRECT_URI, scope="read:user user:email",
-                    key=f"github_{key_suffix}", use_container_width=True,
-                )
-                if result and result.get("token"):
-                    _handle_oauth_result(result["token"], "github")
-            except BaseException as _e:
-                if _is_rerun(_e):
-                    raise
-                if _is_state_error(_e):
-                    st.query_params.clear()
-                    st.rerun()
-                else:
-                    st.error(f"GitHub OAuth error: {_e}")
+            _state2 = f"github:{_secrets.token_urlsafe(12)}"
+            _url2   = _build_github_url(_state2, REDIRECT_URI)
+            if st.link_button("⚫  GitHub", url=_url2, use_container_width=True):
+                st.session_state["_oauth_provider_pending"] = "github"
         else:
-            if st.button("⚫ GitHub", use_container_width=True, key=f"gh_{key_suffix}"):
-                st.warning("Configure GITHUB_CLIENT_ID in .env")
+            st.button("⚫  GitHub", use_container_width=True,
+                      key=f"gh_{key_suffix}", disabled=True,
+                      help="Configure GITHUB_CLIENT_ID in .env")
 
 
 def show():
@@ -120,60 +188,100 @@ def show():
 
 #MainMenu,footer,header,[data-testid="stToolbar"]{display:none!important}
 [data-testid="stSidebar"]{display:none!important}
+[data-testid="stSidebarNav"],[data-testid="stSidebarNavItems"]{display:none!important}
 .main .block-container{padding:0!important;max-width:100%!important}
+/* OAuth link buttons */
+[data-testid="stLinkButton"] a {
+    background:rgba(255,255,255,0.08)!important;
+    border:1px solid rgba(255,255,255,0.18)!important;
+    border-radius:12px!important;
+    color:#f1f5f9!important;
+    font-weight:600!important;
+    font-size:.88rem!important;
+    padding:.55rem 1rem!important;
+    text-decoration:none!important;
+    display:flex!important;align-items:center!important;justify-content:center!important;
+    transition:all .2s!important;
+}
+[data-testid="stLinkButton"] a:hover {
+    background:rgba(99,102,241,0.2)!important;
+    border-color:rgba(99,102,241,0.5)!important;
+    transform:translateY(-1px)!important;
+}
 .main{background:transparent!important}
 
 /* ── Keyframes ── */
 @keyframes bgShift{0%,100%{background-position:0% 50%}50%{background-position:100% 50%}}
-@keyframes orbA{0%,100%{transform:translate(0,0);opacity:.35}40%{transform:translate(50px,-60px);opacity:.5}70%{transform:translate(-30px,40px);opacity:.28}}
-@keyframes orbB{0%,100%{transform:translate(0,0);opacity:.25}35%{transform:translate(-60px,50px);opacity:.4}65%{transform:translate(40px,-30px);opacity:.2}}
+@keyframes orbA{0%,100%{transform:translate(0,0) scale(1);opacity:.4}40%{transform:translate(60px,-80px) scale(1.1);opacity:.55}70%{transform:translate(-40px,50px) scale(.95);opacity:.3}}
+@keyframes orbB{0%,100%{transform:translate(0,0) scale(1);opacity:.3}35%{transform:translate(-70px,60px) scale(1.08);opacity:.45}65%{transform:translate(50px,-40px) scale(.92);opacity:.22}}
+@keyframes orbC{0%,100%{transform:translate(0,0) scale(1);opacity:.2}50%{transform:translate(30px,80px) scale(1.15);opacity:.35}}
 @keyframes slideDown{from{transform:translateY(-35px);opacity:0}to{transform:translateY(0);opacity:1}}
 @keyframes slideUp{from{transform:translateY(50px);opacity:0}to{transform:translateY(0);opacity:1}}
 @keyframes fadeIn{from{opacity:0}to{opacity:1}}
 @keyframes badgePop{0%{transform:scale(.6);opacity:0}80%{transform:scale(1.08)}100%{transform:scale(1);opacity:1}}
-@keyframes marquee{0%{transform:translateX(100%)}100%{transform:translateX(-100%)}}
+@keyframes marquee{0%{transform:translateX(0%)}100%{transform:translateX(-50%)}}
 @keyframes shimmerTitle{0%,100%{background-position:0% 50%}50%{background-position:100% 50%}}
-@keyframes cardGlow{0%,100%{box-shadow:0 8px 40px rgba(99,102,241,.2),0 0 0 1px rgba(255,255,255,.08)}50%{box-shadow:0 8px 40px rgba(99,102,241,.4),0 0 0 1px rgba(99,102,241,.25)}}
+@keyframes cardGlow{0%,100%{box-shadow:0 20px 60px rgba(99,102,241,.25),0 0 0 1px rgba(255,255,255,.08)}50%{box-shadow:0 20px 60px rgba(99,102,241,.5),0 0 0 1px rgba(99,102,241,.3)}}
+@keyframes scanline{0%{transform:translateY(-100%)}100%{transform:translateY(100vh)}}
+@keyframes particleDrift{0%{transform:translateY(0) translateX(0);opacity:0}10%{opacity:.6}90%{opacity:.3}100%{transform:translateY(-100vh) translateX(40px);opacity:0}}
 
-/* ── Background ── */
+/* ── Background — cinematic deep space ── */
 [data-testid="stAppViewContainer"]{
     background:
-        radial-gradient(ellipse at 12% 12%,rgba(99,102,241,.45) 0%,transparent 42%),
-        radial-gradient(ellipse at 88% 88%,rgba(168,85,247,.35) 0%,transparent 42%),
-        radial-gradient(ellipse at 50% 50%,rgba(6,182,212,.1) 0%,transparent 55%),
-        linear-gradient(135deg,#020210 0%,#080618 40%,#050c18 70%,#020210 100%) !important;
+        radial-gradient(ellipse at 15% 15%,rgba(99,102,241,.5) 0%,transparent 40%),
+        radial-gradient(ellipse at 85% 85%,rgba(168,85,247,.4) 0%,transparent 40%),
+        radial-gradient(ellipse at 50% 0%,rgba(6,182,212,.15) 0%,transparent 50%),
+        radial-gradient(ellipse at 50% 100%,rgba(99,102,241,.1) 0%,transparent 50%),
+        linear-gradient(160deg,#020210 0%,#06041a 30%,#040c1a 60%,#020210 100%) !important;
     min-height:100vh;
     background-size:400% 400%;
-    animation:bgShift 20s ease infinite;
+    animation:bgShift 25s ease infinite;
 }
+/* Floating orb 1 — top left */
 [data-testid="stAppViewContainer"]::before{
-    content:'';position:fixed;top:3%;left:3%;
-    width:520px;height:520px;
-    background:radial-gradient(circle,rgba(99,102,241,.15),transparent 70%);
-    border-radius:50%;animation:orbA 25s ease-in-out infinite;pointer-events:none;z-index:0;
+    content:'';position:fixed;top:5%;left:5%;
+    width:600px;height:600px;
+    background:radial-gradient(circle,rgba(99,102,241,.18) 0%,rgba(99,102,241,.05) 40%,transparent 70%);
+    border-radius:50%;animation:orbA 28s ease-in-out infinite;pointer-events:none;z-index:0;
 }
+/* Floating orb 2 — bottom right */
 [data-testid="stAppViewContainer"]::after{
-    content:'';position:fixed;bottom:3%;right:3%;
-    width:420px;height:420px;
-    background:radial-gradient(circle,rgba(168,85,247,.12),transparent 70%);
-    border-radius:50%;animation:orbB 30s ease-in-out infinite;pointer-events:none;z-index:0;
+    content:'';position:fixed;bottom:5%;right:5%;
+    width:500px;height:500px;
+    background:radial-gradient(circle,rgba(168,85,247,.15) 0%,rgba(168,85,247,.04) 40%,transparent 70%);
+    border-radius:50%;animation:orbB 35s ease-in-out infinite;pointer-events:none;z-index:0;
+}
+/* Scanline effect — subtle moving line */
+.main::before{
+    content:'';position:fixed;top:0;left:0;right:0;height:2px;
+    background:linear-gradient(90deg,transparent,rgba(99,102,241,.4),rgba(6,182,212,.3),transparent);
+    animation:scanline 8s linear infinite;pointer-events:none;z-index:1;opacity:.5;
+}
+/* Grid overlay — subtle dot pattern */
+.main::after{
+    content:'';position:fixed;top:0;left:0;right:0;bottom:0;
+    background-image:radial-gradient(rgba(99,102,241,.08) 1px,transparent 1px);
+    background-size:40px 40px;pointer-events:none;z-index:0;
 }
 
 /* ── Marquee banner ── */
 .mq-wrap{
     overflow:hidden;
-    background:linear-gradient(90deg,rgba(99,102,241,.1),rgba(139,92,246,.08),rgba(6,182,212,.07));
-    border:1px solid rgba(99,102,241,.22);
+    background:linear-gradient(90deg,rgba(99,102,241,.12),rgba(139,92,246,.1),rgba(6,182,212,.08));
+    border:1px solid rgba(99,102,241,.25);
     border-radius:14px;padding:.7rem 0;margin-bottom:1.6rem;
     animation:slideDown .7s ease-out;
+    position:relative;
 }
 .mq-inner{
     display:inline-block;white-space:nowrap;
-    animation:marquee 24s linear infinite;
-    font-size:.87rem;font-weight:600;
-    color:rgba(165,180,252,.82);letter-spacing:.3px;
+    animation:marquee 55s linear infinite;
+    font-size:.88rem;font-weight:600;
+    color:rgba(241,245,249,.95);letter-spacing:.3px;
+    text-shadow:none;
+    -webkit-text-fill-color:rgba(241,245,249,.95);
 }
-.mq-inner span{margin:0 2.5rem;}
+.mq-inner span{margin:0 1.2rem;}
 
 /* ── Hero ── */
 .hero-title{
@@ -202,20 +310,27 @@ def show():
     animation:badgePop .5s ease-out both;
 }
 
-/* ── Card ── */
+/* ── Card — premium glass ── */
 .login-card{
-    background:rgba(255,255,255,.05);
-    backdrop-filter:blur(28px);-webkit-backdrop-filter:blur(28px);
-    border:1px solid rgba(255,255,255,.1);
-    border-radius:26px;padding:2.4rem;
-    animation:slideUp .9s ease-out,cardGlow 5s ease-in-out infinite;
+    background:rgba(10,8,28,.65);
+    backdrop-filter:blur(40px) saturate(180%);-webkit-backdrop-filter:blur(40px) saturate(180%);
+    border:1px solid rgba(255,255,255,.12);
+    border-radius:28px;padding:2.6rem;
+    animation:slideUp .9s ease-out,cardGlow 6s ease-in-out infinite;
     position:relative;overflow:hidden;
+    box-shadow:0 32px 80px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.1);
 }
+/* Top shimmer line */
 .login-card::before{
-    content:'';position:absolute;top:-70px;right:-70px;
-    width:220px;height:220px;
-    background:radial-gradient(circle,rgba(99,102,241,.1),transparent);
-    border-radius:50%;animation:orbA 18s ease-in-out infinite;pointer-events:none;
+    content:'';position:absolute;top:0;left:0;right:0;height:1px;
+    background:linear-gradient(90deg,transparent,rgba(99,102,241,.8),rgba(6,182,212,.5),transparent);
+}
+/* Inner glow orb */
+.login-card::after{
+    content:'';position:absolute;top:-80px;right:-80px;
+    width:240px;height:240px;
+    background:radial-gradient(circle,rgba(99,102,241,.12),transparent 70%);
+    border-radius:50%;pointer-events:none;
 }
 
 /* ── Inputs ── */
@@ -313,7 +428,15 @@ p,span,div,label{color:rgba(255,255,255,.85) !important;}
         st.markdown("""
         <div class='mq-wrap'>
           <div class='mq-inner'>
-            <span>🚀 AI-Powered Analytics</span>
+            <span>🧠 COGNIDATA</span>
+            <span>📊 150+ Chart Types</span>
+            <span>🤖 6 Intelligent AI Agents</span>
+            <span>⚡ Real-time Data Processing</span>
+            <span>🔮 AutoML Powered Insights</span>
+            <span>🛡️ Enterprise-Grade Security</span>
+            <span>🎯 Production Ready Platform</span>
+            <span>💎 GPT-4 Intelligence</span>
+            <span>🧠 COGNIDATA</span>
             <span>📊 150+ Chart Types</span>
             <span>🤖 6 Intelligent AI Agents</span>
             <span>⚡ Real-time Data Processing</span>
@@ -327,8 +450,8 @@ p,span,div,label{color:rgba(255,255,255,.85) !important;}
 
         # ── Hero title + badges ───────────────────────────────────────────────
         st.markdown("""
-        <div class='hero-title'>🚀 AI Data Analyst</div>
-        <div class='hero-sub'>Enterprise Multi-Agent Analytics Platform</div>
+        <div class='hero-title'>🧠 COGNIDATA</div>
+        <div class='hero-sub'>LLM Powered Data Analyst Platform</div>
         <div class='badges-row'>
           <span class='badge-item' style='animation-delay:.1s'>🤖 6 AI Agents</span>
           <span class='badge-item' style='animation-delay:.2s'>📊 150+ Charts</span>
@@ -339,7 +462,7 @@ p,span,div,label{color:rgba(255,255,255,.85) !important;}
         """, unsafe_allow_html=True)
 
         # ── Login card ────────────────────────────────────────────────────────
-        st.markdown("<div class='login-card'>", unsafe_allow_html=True)
+        
 
         tab_login, tab_reg = st.tabs(["🔑  Sign In", "✨  Create Account"])
 
@@ -377,11 +500,7 @@ p,span,div,label{color:rgba(255,255,255,.85) !important;}
                         st.session_state["_2fa_pending_user"] = result
                         st.rerun()
                     elif token:
-                        st.session_state["auth_token"] = token
-                        st.session_state["current_user"] = result
-                        # Pre-stamp validation time so app.py skips DB check immediately
-                        import time
-                        st.session_state["_session_validated_at"] = time.time()
+                        _set_auth(token, result)
                         st.rerun()
                     else:
                         st.error(f"🔐 {result}")
@@ -404,10 +523,7 @@ p,span,div,label{color:rgba(255,255,255,.85) !important;}
                     if verify_totp(_pending["totp_secret"], totp_code):
                         token, user = complete_login_after_2fa(_pending)
                         del st.session_state["_2fa_pending_user"]
-                        st.session_state["auth_token"] = token
-                        st.session_state["current_user"] = user
-                        import time
-                        st.session_state["_session_validated_at"] = time.time()
+                        _set_auth(token, user)
                         st.rerun()
                     else:
                         st.error("❌ Invalid code")
@@ -464,6 +580,6 @@ p,span,div,label{color:rgba(255,255,255,.85) !important;}
             🔒 256-bit encrypted &nbsp;·&nbsp; SOC 2 compliant &nbsp;·&nbsp; GDPR ready
           </div>
           <div style='color:rgba(255,255,255,.1);font-size:.68rem'>
-            &copy; 2026 AI Data Analyst Platform &nbsp;·&nbsp; Enterprise Analytics
+            &copy; 2026 COGNIDATA &nbsp;·&nbsp; LLM Powered Data Analyst
           </div>
         </div>""", unsafe_allow_html=True)

@@ -3,8 +3,8 @@ import streamlit as st
 from app_platform.auth.jwt_manager import validate_session, revoke_session
 from app_platform.user.user_service import get_user_by_id
 
-# Re-validate session at most once every 60 seconds
-_SESSION_CACHE_TTL = 60
+# Re-validate session at most once every 5 minutes
+_SESSION_CACHE_TTL = 300
 
 
 def get_current_user():
@@ -43,12 +43,20 @@ def logout():
     user = st.session_state.get("current_user", {})
     if token:
         revoke_session(token)
-    # Send logout notification
+    # Clear browser cookie
+    try:
+        import extra_streamlit_components as stx
+        _cm = stx.CookieManager(key="_cm_logout")
+        _cm.delete("auth_token")
+    except Exception:
+        pass
+    # Send logout notification in background
     if user:
-        try:
-            from app_platform.notifications.admin_notifier import notify_user_logout
-            notify_user_logout(user)
-        except Exception:
-            pass
+        import threading
+        threading.Thread(
+            target=lambda: __import__("app_platform.notifications.admin_notifier",
+                                      fromlist=["notify_user_logout"]).notify_user_logout(user),
+            daemon=True
+        ).start()
     for key in ("auth_token", "current_user", "_session_validated_at", "df", "df_original"):
         st.session_state.pop(key, None)

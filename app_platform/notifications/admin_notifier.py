@@ -156,7 +156,7 @@ def notify_user_logout(user: dict):
 
 # ── Read helpers (cached) ──────────────────────────────────────────────────────
 
-@st.cache_data(ttl=15, show_spinner=False)
+@st.cache_data(ttl=30, show_spinner=False)
 def get_admin_notifications(limit: int = 100):
     conn = get_conn()
     rows = conn.execute(
@@ -165,7 +165,7 @@ def get_admin_notifications(limit: int = 100):
     return [dict(r) for r in rows]
 
 
-@st.cache_data(ttl=15, show_spinner=False)
+@st.cache_data(ttl=30, show_spinner=False)
 def get_admin_unread_count() -> int:
     conn = get_conn()
     return conn.execute(

@@ -8,31 +8,54 @@ import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import LabelEncoder, StandardScaler
-from sklearn.metrics import (
-    accuracy_score, classification_report, confusion_matrix,
-    roc_curve, auc, mean_squared_error, mean_absolute_error, r2_score,
-    silhouette_score, davies_bouldin_score
-)
-from sklearn.linear_model import LogisticRegression, LinearRegression, Ridge, Lasso
-from sklearn.ensemble import (
-    RandomForestClassifier, RandomForestRegressor,
-    GradientBoostingClassifier, GradientBoostingRegressor, IsolationForest
-)
-from sklearn.svm import SVC, SVR
-from sklearn.naive_bayes import GaussianNB
-from sklearn.neighbors import KNeighborsClassifier
-from sklearn.cluster import KMeans, DBSCAN, AgglomerativeClustering
-from sklearn.mixture import GaussianMixture
-
-st.markdown("""
-<style>
+# ── CSS injected every render (Streamlit re-renders DOM on each rerun) ────────
+st.markdown("""<style>
 .model-card{background:rgba(255,255,255,0.05);backdrop-filter:blur(20px);padding:1.2rem;border-radius:10px;
     border:1px solid rgba(255,255,255,0.1);margin-bottom:1rem;border-left:4px solid #6366f1}
 .metric-pill{display:inline-block;background:linear-gradient(135deg,#6366f1,#8b5cf6);
     color:white;padding:.3rem .8rem;border-radius:20px;font-size:.85rem;font-weight:600;margin:.2rem}
 </style>""", unsafe_allow_html=True)
+
+# ── Lazy sklearn imports — only loaded when actually needed ───────────────────
+def _sklearn():
+    from sklearn.model_selection import train_test_split
+    from sklearn.preprocessing import LabelEncoder, StandardScaler
+    from sklearn.metrics import (
+        accuracy_score, classification_report, confusion_matrix,
+        roc_curve, auc, mean_squared_error, mean_absolute_error, r2_score,
+        silhouette_score, davies_bouldin_score
+    )
+    from sklearn.linear_model import LogisticRegression, LinearRegression, Ridge, Lasso
+    from sklearn.ensemble import (
+        RandomForestClassifier, RandomForestRegressor,
+        GradientBoostingClassifier, GradientBoostingRegressor, IsolationForest
+    )
+    from sklearn.svm import SVC, SVR
+    from sklearn.naive_bayes import GaussianNB
+    from sklearn.neighbors import KNeighborsClassifier
+    from sklearn.cluster import KMeans, DBSCAN, AgglomerativeClustering
+    from sklearn.mixture import GaussianMixture
+    import types
+    ns = types.SimpleNamespace()
+    ns.train_test_split = train_test_split
+    ns.LabelEncoder = LabelEncoder; ns.StandardScaler = StandardScaler
+    ns.accuracy_score = accuracy_score; ns.classification_report = classification_report
+    ns.confusion_matrix = confusion_matrix; ns.roc_curve = roc_curve; ns.auc = auc
+    ns.mean_squared_error = mean_squared_error; ns.mean_absolute_error = mean_absolute_error
+    ns.r2_score = r2_score; ns.silhouette_score = silhouette_score
+    ns.davies_bouldin_score = davies_bouldin_score; ns.davies_bouldin_score = davies_bouldin_score
+    ns.LogisticRegression = LogisticRegression; ns.LinearRegression = LinearRegression
+    ns.Ridge = Ridge; ns.Lasso = Lasso
+    ns.RandomForestClassifier = RandomForestClassifier; ns.RandomForestRegressor = RandomForestRegressor
+    ns.GradientBoostingClassifier = GradientBoostingClassifier
+    ns.GradientBoostingRegressor = GradientBoostingRegressor
+    ns.IsolationForest = IsolationForest
+    ns.SVC = SVC; ns.SVR = SVR; ns.GaussianNB = GaussianNB
+    ns.KNeighborsClassifier = KNeighborsClassifier
+    ns.KMeans = KMeans; ns.DBSCAN = DBSCAN
+    ns.AgglomerativeClustering = AgglomerativeClustering
+    ns.GaussianMixture = GaussianMixture
+    return ns
 
 st.markdown("""
 <div style='text-align:center;padding:1rem 0'>
@@ -46,8 +69,9 @@ st.markdown("""
 # ── helpers ────────────────────────────────────────────────────────────────────
 def encode_features(X):
     X = X.copy()
+    sk = _sklearn()
     for col in X.select_dtypes(include=["object"]).columns:
-        X[col] = LabelEncoder().fit_transform(X[col].astype(str))
+        X[col] = sk.LabelEncoder().fit_transform(X[col].astype(str))
     return X
 
 def plot_confusion(cm, labels):
@@ -74,7 +98,7 @@ def plot_feature_importance(model, feature_names, title="Feature Importance"):
 if st.session_state.get("df") is None:
     st.warning("⚠️ Please upload a dataset first from the main app!")
 else:
-    df = st.session_state.df.copy()
+    df = st.session_state.df  # use view — training blocks make their own copies
     numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
     cat_cols     = df.select_dtypes(include=["object"]).columns.tolist()
     all_cols     = df.columns.tolist()
@@ -104,44 +128,39 @@ else:
             if st.button("🚀 Train Classifier", use_container_width=True):
                 with st.spinner("Training..."):
                     try:
+                        sk = _sklearn()
                         feat_cols = feature_cols_cls or [c for c in all_cols if c != target_cls]
                         X = encode_features(df[feat_cols].fillna(0))
-                        le = LabelEncoder()
+                        le = sk.LabelEncoder()
                         y = le.fit_transform(df[target_cls].astype(str))
-
-                        # Pre-flight: check class distribution
                         unique_classes, class_counts = np.unique(y, return_counts=True)
                         min_count = class_counts.min()
                         n_classes = len(unique_classes)
-
                         if n_classes < 2:
                             st.error("❌ Target column needs at least 2 unique classes for classification.")
                         elif min_count < 2:
-                            st.error(f"❌ Some classes have only 1 sample. Classification requires at least 2 samples per class.\n\n"
-                                     f"**Tip:** Choose a target column with fewer unique values (e.g. a binary or low-cardinality column), "
-                                     f"or use Clustering instead.")
+                            st.error(f"❌ Some classes have only 1 sample. Need at least 2 per class.")
                         else:
-                            use_stratify = min_count >= 2
-                            X_tr, X_te, y_tr, y_te = train_test_split(
+                            X_tr, X_te, y_tr, y_te = sk.train_test_split(
                                 X, y, test_size=test_size/100, random_state=42,
-                                stratify=y if use_stratify else None
+                                stratify=y if min_count >= 2 else None
                             )
                             models_cls = {
-                                "Logistic Regression": LogisticRegression(max_iter=1000),
-                                "Random Forest": RandomForestClassifier(n_estimators=100, random_state=42),
-                                "Gradient Boosting": GradientBoostingClassifier(random_state=42),
-                                "Support Vector Machine": SVC(probability=True, random_state=42),
-                                "Gaussian Naive Bayes": GaussianNB(),
-                                "K-Nearest Neighbors": KNeighborsClassifier(),
+                                "Logistic Regression": sk.LogisticRegression(max_iter=1000),
+                                "Random Forest": sk.RandomForestClassifier(n_estimators=100, random_state=42),
+                                "Gradient Boosting": sk.GradientBoostingClassifier(random_state=42),
+                                "Support Vector Machine": sk.SVC(probability=True, random_state=42),
+                                "Gaussian Naive Bayes": sk.GaussianNB(),
+                                "K-Nearest Neighbors": sk.KNeighborsClassifier(),
                             }
-                            scaler = StandardScaler()
+                            scaler = sk.StandardScaler()
                             X_tr_s = scaler.fit_transform(X_tr)
                             X_te_s = scaler.transform(X_te)
                             model = models_cls[cls_model_name]
                             model.fit(X_tr_s, y_tr)
                             y_pred = model.predict(X_te_s)
-                            acc = accuracy_score(y_te, y_pred)
-                            cm  = confusion_matrix(y_te, y_pred)
+                            acc = sk.accuracy_score(y_te, y_pred)
+                            cm  = sk.confusion_matrix(y_te, y_pred)
                             labels = le.classes_.tolist()
                             st.success(f"✅ {cls_model_name} trained!")
                             m1, m2, m3 = st.columns(3)
@@ -153,24 +172,19 @@ else:
                                 st.plotly_chart(plot_confusion(cm, labels), use_container_width=True)
                             with c2:
                                 fi = plot_feature_importance(model, feat_cols, f"{cls_model_name} - Feature Importance")
-                                if fi:
-                                    st.plotly_chart(fi, use_container_width=True)
-                                else:
-                                    st.info("Feature importance not available for this model.")
+                                if fi: st.plotly_chart(fi, use_container_width=True)
+                                else: st.info("Feature importance not available for this model.")
                             if len(labels) == 2 and hasattr(model, "predict_proba"):
                                 proba = model.predict_proba(X_te_s)[:, 1]
-                                fpr, tpr, _ = roc_curve(y_te, proba)
-                                roc_auc = auc(fpr, tpr)
+                                fpr, tpr, _ = sk.roc_curve(y_te, proba)
+                                roc_auc = sk.auc(fpr, tpr)
                                 fig_roc = go.Figure()
-                                fig_roc.add_trace(go.Scatter(x=fpr, y=tpr, name=f"AUC={roc_auc:.3f}",
-                                                             line=dict(color="#6366f1", width=2)))
-                                fig_roc.add_trace(go.Scatter(x=[0,1], y=[0,1], name="Random",
-                                                             line=dict(dash="dash", color="gray")))
-                                fig_roc.update_layout(title="ROC Curve", xaxis_title="FPR",
-                                                      yaxis_title="TPR", template="plotly_dark", height=400)
+                                fig_roc.add_trace(go.Scatter(x=fpr, y=tpr, name=f"AUC={roc_auc:.3f}", line=dict(color="#6366f1", width=2)))
+                                fig_roc.add_trace(go.Scatter(x=[0,1], y=[0,1], name="Random", line=dict(dash="dash", color="gray")))
+                                fig_roc.update_layout(title="ROC Curve", xaxis_title="FPR", yaxis_title="TPR", template="plotly_dark", height=400)
                                 st.plotly_chart(fig_roc, use_container_width=True)
                             with st.expander("📋 Classification Report"):
-                                report = classification_report(y_te, y_pred, target_names=labels, output_dict=True)
+                                report = sk.classification_report(y_te, y_pred, target_names=labels, output_dict=True)
                                 st.dataframe(pd.DataFrame(report).transpose(), use_container_width=True)
                     except Exception as e:
                         st.error(f"❌ Error: {e}")
@@ -196,64 +210,53 @@ else:
             if st.button("🚀 Train Regressor", use_container_width=True):
                 with st.spinner("Training..."):
                     try:
+                        sk = _sklearn()
                         feat_cols = feature_cols_reg or [c for c in numeric_cols if c != target_reg]
                         if not feat_cols:
                             st.error("No feature columns available.")
                         else:
                             X = encode_features(df[feat_cols].fillna(0))
                             y = pd.to_numeric(df[target_reg], errors="coerce").fillna(0)
-                            X_tr, X_te, y_tr, y_te = train_test_split(
-                                X, y, test_size=test_size_reg/100, random_state=42
-                            )
+                            X_tr, X_te, y_tr, y_te = sk.train_test_split(X, y, test_size=test_size_reg/100, random_state=42)
                             models_reg = {
-                                "Linear Regression": LinearRegression(),
-                                "Ridge Regression": Ridge(),
-                                "Lasso Regression": Lasso(),
-                                "Random Forest": RandomForestRegressor(n_estimators=100, random_state=42),
-                                "Gradient Boosting": GradientBoostingRegressor(random_state=42),
-                                "Support Vector Regression": SVR(),
+                                "Linear Regression": sk.LinearRegression(),
+                                "Ridge Regression": sk.Ridge(),
+                                "Lasso Regression": sk.Lasso(),
+                                "Random Forest": sk.RandomForestRegressor(n_estimators=100, random_state=42),
+                                "Gradient Boosting": sk.GradientBoostingRegressor(random_state=42),
+                                "Support Vector Regression": sk.SVR(),
                             }
-                            scaler = StandardScaler()
-                            X_tr_s = scaler.fit_transform(X_tr)
-                            X_te_s = scaler.transform(X_te)
+                            scaler = sk.StandardScaler()
+                            X_tr_s = scaler.fit_transform(X_tr); X_te_s = scaler.transform(X_te)
                             model = models_reg[reg_model_name]
                             model.fit(X_tr_s, y_tr)
                             y_pred = model.predict(X_te_s)
-                            mse  = mean_squared_error(y_te, y_pred)
-                            rmse = np.sqrt(mse)
-                            mae  = mean_absolute_error(y_te, y_pred)
-                            r2   = r2_score(y_te, y_pred)
+                            rmse = np.sqrt(sk.mean_squared_error(y_te, y_pred))
+                            mae  = sk.mean_absolute_error(y_te, y_pred)
+                            r2   = sk.r2_score(y_te, y_pred)
                             st.success(f"✅ {reg_model_name} trained!")
-                            m1, m2, m3, m4 = st.columns(4)
-                            m1.metric("R²", f"{r2:.4f}")
-                            m2.metric("RMSE", f"{rmse:.4f}")
-                            m3.metric("MAE", f"{mae:.4f}")
-                            m4.metric("MSE", f"{mse:.4f}")
+                            m1,m2,m3,m4 = st.columns(4)
+                            m1.metric("R²", f"{r2:.4f}"); m2.metric("RMSE", f"{rmse:.4f}")
+                            m3.metric("MAE", f"{mae:.4f}"); m4.metric("MSE", f"{rmse**2:.4f}")
                             c1, c2 = st.columns(2)
                             with c1:
-                                fig = px.scatter(x=y_te, y=y_pred,
-                                                 labels={"x": "Actual", "y": "Predicted"},
-                                                 title="Predicted vs Actual",
-                                                 color_discrete_sequence=["#6366f1"])
+                                fig = px.scatter(x=y_te, y=y_pred, labels={"x":"Actual","y":"Predicted"},
+                                                 title="Predicted vs Actual", color_discrete_sequence=["#6366f1"])
                                 min_v = min(float(y_te.min()), float(y_pred.min()))
                                 max_v = max(float(y_te.max()), float(y_pred.max()))
-                                fig.add_trace(go.Scatter(x=[min_v, max_v], y=[min_v, max_v],
-                                                         mode="lines", name="Perfect fit",
-                                                         line=dict(dash="dash", color="red")))
+                                fig.add_trace(go.Scatter(x=[min_v,max_v], y=[min_v,max_v], mode="lines",
+                                                         name="Perfect fit", line=dict(dash="dash", color="red")))
                                 fig.update_layout(template="plotly_dark", height=400)
                                 st.plotly_chart(fig, use_container_width=True)
                             with c2:
                                 residuals = np.array(y_te) - y_pred
-                                fig = px.scatter(x=y_pred, y=residuals,
-                                                 labels={"x": "Predicted", "y": "Residual"},
-                                                 title="Residual Plot",
-                                                 color_discrete_sequence=["#f093fb"])
+                                fig = px.scatter(x=y_pred, y=residuals, labels={"x":"Predicted","y":"Residual"},
+                                                 title="Residual Plot", color_discrete_sequence=["#f093fb"])
                                 fig.add_hline(y=0, line_dash="dash", line_color="red")
                                 fig.update_layout(template="plotly_dark", height=400)
                                 st.plotly_chart(fig, use_container_width=True)
                             fi = plot_feature_importance(model, feat_cols, f"{reg_model_name} - Feature Importance")
-                            if fi:
-                                st.plotly_chart(fi, use_container_width=True)
+                            if fi: st.plotly_chart(fi, use_container_width=True)
                     except Exception as e:
                         st.error(f"❌ Error: {e}")
 
@@ -283,62 +286,55 @@ else:
             if st.button("🚀 Run Clustering", use_container_width=True):
                 with st.spinner("Clustering..."):
                     try:
+                        sk = _sklearn()
                         feat_cols = feature_cols_clust or numeric_cols
                         if len(feat_cols) < 2:
                             st.error("Need at least 2 numeric feature columns.")
                         else:
                             X = df[feat_cols].fillna(0).reset_index(drop=True)
-                            scaler = StandardScaler()
+                            scaler = sk.StandardScaler()
                             X_scaled = scaler.fit_transform(X)
                             if cluster_model_name == "K-Means":
-                                model = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
+                                model = sk.KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
                             elif cluster_model_name == "DBSCAN":
-                                model = DBSCAN(eps=eps, min_samples=min_samples)
+                                model = sk.DBSCAN(eps=eps, min_samples=min_samples)
                             elif cluster_model_name == "Agglomerative":
-                                model = AgglomerativeClustering(n_clusters=n_clusters)
+                                model = sk.AgglomerativeClustering(n_clusters=n_clusters)
                             else:
-                                model = GaussianMixture(n_components=n_clusters, random_state=42)
+                                model = sk.GaussianMixture(n_components=n_clusters, random_state=42)
                             labels_c = model.fit_predict(X_scaled)
-                            df_clust = X.copy()
-                            df_clust["Cluster"] = labels_c.astype(str)
+                            df_clust = X.copy(); df_clust["Cluster"] = labels_c.astype(str)
                             n_unique = len(set(labels_c)) - (1 if -1 in labels_c else 0)
                             st.success(f"✅ Found {n_unique} clusters!")
                             m1, m2 = st.columns(2)
-                            m1.metric("Clusters Found", n_unique)
-                            m2.metric("Total Points", len(labels_c))
+                            m1.metric("Clusters Found", n_unique); m2.metric("Total Points", len(labels_c))
                             if n_unique > 1:
                                 try:
-                                    sil = silhouette_score(X_scaled, labels_c)
-                                    db  = davies_bouldin_score(X_scaled, labels_c)
+                                    sil = sk.silhouette_score(X_scaled, labels_c)
+                                    db  = sk.davies_bouldin_score(X_scaled, labels_c)
                                     m3, m4 = st.columns(2)
-                                    m3.metric("Silhouette Score", f"{sil:.4f}")
-                                    m4.metric("Davies-Bouldin", f"{db:.4f}")
-                                except Exception:
-                                    pass
+                                    m3.metric("Silhouette Score", f"{sil:.4f}"); m4.metric("Davies-Bouldin", f"{db:.4f}")
+                                except Exception: pass
                             c1, c2 = st.columns(2)
                             with c1:
-                                fig = px.scatter(df_clust, x=feat_cols[0], y=feat_cols[1],
-                                                 color="Cluster", title="Cluster Scatter",
-                                                 color_discrete_sequence=px.colors.qualitative.Set2)
+                                fig = px.scatter(df_clust, x=feat_cols[0], y=feat_cols[1], color="Cluster",
+                                                 title="Cluster Scatter", color_discrete_sequence=px.colors.qualitative.Set2)
                                 fig.update_layout(template="plotly_dark", height=400)
                                 st.plotly_chart(fig, use_container_width=True)
                             with c2:
                                 cc = pd.Series(labels_c.astype(str)).value_counts().reset_index()
-                                cc.columns = ["Cluster", "Count"]
-                                fig = px.pie(cc, names="Cluster", values="Count",
-                                             title="Cluster Distribution",
+                                cc.columns = ["Cluster","Count"]
+                                fig = px.pie(cc, names="Cluster", values="Count", title="Cluster Distribution",
                                              color_discrete_sequence=px.colors.qualitative.Set2)
                                 fig.update_layout(template="plotly_dark", height=400)
                                 st.plotly_chart(fig, use_container_width=True)
                             corr = df[feat_cols].corr()
-                            fig = px.imshow(corr, color_continuous_scale="RdBu",
-                                            title="Feature Correlation Matrix", text_auto=".2f")
+                            fig = px.imshow(corr, color_continuous_scale="RdBu", title="Feature Correlation Matrix", text_auto=".2f")
                             fig.update_layout(template="plotly_dark", height=450)
                             st.plotly_chart(fig, use_container_width=True)
                             with st.expander("📋 Cluster Summary"):
                                 tmp = X.copy(); tmp["Cluster"] = labels_c
-                                st.dataframe(tmp.groupby("Cluster")[feat_cols].mean().round(3),
-                                             use_container_width=True)
+                                st.dataframe(tmp.groupby("Cluster")[feat_cols].mean().round(3), use_container_width=True)
                     except Exception as e:
                         st.error(f"❌ Error: {e}")
 
@@ -356,9 +352,10 @@ else:
             if st.button("🚀 Detect Anomalies", use_container_width=True):
                 with st.spinner("Analyzing..."):
                     try:
+                        sk = _sklearn()
                         feat_cols = feat_cols_anom or numeric_cols
                         X = df[feat_cols].fillna(0)
-                        model = IsolationForest(contamination=contamination, random_state=42)
+                        model = sk.IsolationForest(contamination=contamination, random_state=42)
                         preds  = model.fit_predict(X)
                         scores = model.decision_function(X)
                         df_out = df.copy()

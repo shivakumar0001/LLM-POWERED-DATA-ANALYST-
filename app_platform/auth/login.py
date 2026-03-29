@@ -41,8 +41,18 @@ def _complete_login(conn, user: dict, email: str):
         (datetime.utcnow().isoformat(), user["id"])
     )
     conn.commit()
-    log_activity(user["id"], "user_login", f"Login from email {email}")
-    notify_user_login(user)
+    # Run notifications and activity logging in background — don't block redirect
+    import threading
+    def _bg():
+        try:
+            log_activity(user["id"], "user_login", f"Login from email {email}")
+        except Exception:
+            pass
+        try:
+            notify_user_login(user)
+        except Exception:
+            pass
+    threading.Thread(target=_bg, daemon=True).start()
     return token, user
 
 

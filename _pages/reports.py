@@ -351,6 +351,19 @@ def _profiling():
     nums = _nums(df)
     cats = _cats(df)
 
+    @st.cache_data(ttl=300, show_spinner=False)
+    def _col_chart(df, col, is_num):
+        if is_num:
+            fig = px.histogram(df, x=col, nbins=25, template="plotly",
+                               color_discrete_sequence=["#6366f1"], height=180)
+        else:
+            vc = df[col].value_counts().head(8).reset_index()
+            vc.columns = [col, "count"]
+            fig = px.bar(vc, x=col, y="count", template="plotly",
+                         color="count", color_continuous_scale="Viridis", height=180)
+        fig.update_layout(margin=dict(l=5,r=5,t=5,b=5), showlegend=False)
+        return fig
+
     st.markdown(f"""
     <div style='background:linear-gradient(135deg,#6366f1,#8b5cf6);border-radius:12px;
         padding:1rem 1.5rem;color:white;margin-bottom:1rem;display:flex;
@@ -411,18 +424,8 @@ def _profiling():
 
             with pc2:
                 try:
-                    if col in nums:
-                        fig = px.histogram(df, x=col, nbins=25, template="plotly",
-                                           color_discrete_sequence=["#6366f1"], height=180)
-                        fig.update_layout(margin=dict(l=5,r=5,t=5,b=5), showlegend=False)
-                        st.plotly_chart(fig, use_container_width=True)
-                    else:
-                        vc = df[col].value_counts().head(8).reset_index()
-                        vc.columns = [col, "count"]
-                        fig = px.bar(vc, x=col, y="count", template="plotly",
-                                     color="count", color_continuous_scale="Viridis", height=180)
-                        fig.update_layout(margin=dict(l=5,r=5,t=5,b=5), showlegend=False)
-                        st.plotly_chart(fig, use_container_width=True)
+                    fig = _col_chart(df, col, col in nums)
+                    st.plotly_chart(fig, use_container_width=True)
                 except Exception:
                     pass
 

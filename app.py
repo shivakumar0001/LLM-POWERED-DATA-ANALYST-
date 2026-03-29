@@ -18,8 +18,69 @@ if "platform_ready" not in st.session_state:
         pass
     st.session_state["platform_ready"] = True
 
-# ── Auth gate ─────────────────────────────────────────────────────────────────
+# ── Performance Agent — start background monitor once per server process ───────
+if "perf_agent_started" not in st.session_state:
+    try:
+        from services.performance_agent import start as _pa_start
+        _pa_start()
+    except Exception:
+        pass
+    st.session_state["perf_agent_started"] = True
+
+# ── OAuth callback — must run BEFORE auth gate ────────────────────────────────
+_qp = st.query_params.to_dict()
+_has_code  = bool(_qp.get("code"))
+_state_val = _qp.get("state", "")
+
+if _has_code and not st.session_state.get("_oauth_processing"):
+    _cb_provider = None
+    if ":" in _state_val:
+        _p = _state_val.split(":")[0]
+        if _p in ("google", "github"):
+            _cb_provider = _p
+    if not _cb_provider:
+        _cb_provider = st.session_state.get("_oauth_provider_pending")
+
+    if _cb_provider in ("google", "github"):
+        # Mark as processing immediately to prevent double-execution on rerun
+        st.session_state["_oauth_processing"] = True
+        _saved_code = _qp["code"]
+        # Clear URL params immediately so code isn't reused on next rerun
+        st.query_params.clear()
+        try:
+            from ui.login_page import _exchange_code, _set_auth
+            with st.spinner(f"⏳ Completing {_cb_provider.title()} sign-in..."):
+                _cb_token, _cb_user = _exchange_code(
+                    _cb_provider, _saved_code, _state_val, "http://localhost:8501"
+                )
+            st.session_state.pop("_oauth_processing", None)
+            st.session_state.pop("_oauth_provider_pending", None)
+            _set_auth(_cb_token, _cb_user)
+            st.rerun()
+        except Exception as _cb_err:
+            st.session_state.pop("_oauth_processing", None)
+            st.session_state.pop("_oauth_provider_pending", None)
+            st.error(f"❌ {_cb_provider.title()} sign-in failed: {_cb_err}")
+            st.info("Please try signing in again.")
+            if st.button("← Back to Login"):
+                st.rerun()
+            st.stop()
+
+# ── Auth gate — restore token from cookie on refresh ─────────────────────────
 from app_platform.user.session_manager import get_current_user, logout
+
+# Restore auth_token from browser cookie ONLY when missing (not on every rerun)
+if "auth_token" not in st.session_state and not st.session_state.get("_cookie_checked"):
+    st.session_state["_cookie_checked"] = True
+    try:
+        import extra_streamlit_components as stx
+        _cm = stx.CookieManager(key="_cm_restore")
+        _saved_token = _cm.get("auth_token")
+        if _saved_token:
+            st.session_state["auth_token"] = _saved_token
+    except Exception:
+        pass
+
 _current_user = get_current_user()
 if _current_user is None:
     from ui.login_page import show as _show_login
@@ -31,589 +92,57 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 
-# ── Sliding Text Banner (Top Announcement Bar) ────────────────────────────────
+# ── CSS — version-keyed cache, auto-reloads when file changes ─────────────────
+import os as _os
+_css_path = _os.path.join(_os.path.dirname(__file__), "assets", "styles.css")
+_css_mtime = int(_os.path.getmtime(_css_path)) if _os.path.exists(_css_path) else 0
+_css_key = f"_css_{_css_mtime}"
+if _css_key not in st.session_state:
+    # Clear any old cached CSS
+    for _k in [k for k in st.session_state if k.startswith("_css")]:
+        del st.session_state[_k]
+    try:
+        st.session_state[_css_key] = open(_css_path, encoding="utf-8").read()
+    except Exception:
+        st.session_state[_css_key] = ""
+st.markdown(f"<style>/* v{_css_mtime} */\n{st.session_state[_css_key]}</style>", unsafe_allow_html=True)
+
+# ── Sliding Text Banner ────────────────────────────────────────────────────────
 st.markdown("""
-<style>
-@keyframes marquee {
-    0% { transform: translateX(100%); }
-    100% { transform: translateX(-100%); }
-}
-.marquee-container {
-    width: 100%;
-    overflow: hidden;
-    background: linear-gradient(90deg, rgba(99,102,241,0.15), rgba(139,92,246,0.12), rgba(6,182,212,0.1));
-    border-bottom: 1px solid rgba(99,102,241,0.25);
-    padding: 0.6rem 0;
-    position: relative;
-}
-.marquee-text {
-    display: inline-block;
-    white-space: nowrap;
-    animation: marquee 30s linear infinite;
-    color: rgba(241,245,249,0.85);
-    font-size: 0.85rem;
-    font-weight: 600;
-    letter-spacing: 0.3px;
-}
-.marquee-text span {
-    margin: 0 3rem;
-}
-</style>
 <div class="marquee-container">
     <div class="marquee-text">
-        <span>🚀 Welcome to AI Data Analyst Platform - Enterprise Multi-Agent Analytics</span>
+        <span>🚀 Welcome to COGNIDATA — LLM Powered Data Analyst</span>
         <span>📊 150+ Chart Types Available</span>
         <span>🤖 6 AI Agents Working for You</span>
         <span>⚡ Real-time Data Processing</span>
         <span>🔮 AutoML Powered Insights</span>
         <span>🛡️ Enterprise-Grade Security</span>
         <span>🎯 Production Ready & Validated</span>
-        <span>💎 Built with Streamlit & OpenAI GPT-4</span>
+        <span>💎 Built with Streamlit &amp; OpenAI GPT-4</span>
+        <span>🚀 Welcome to COGNIDATA — LLM Powered Data Analyst</span>
+        <span>📊 150+ Chart Types Available</span>
+        <span>🤖 6 AI Agents Working for You</span>
+        <span>⚡ Real-time Data Processing</span>
+        <span>🔮 AutoML Powered Insights</span>
+        <span>🛡️ Enterprise-Grade Security</span>
+        <span>🎯 Production Ready & Validated</span>
+        <span>💎 Built with Streamlit &amp; OpenAI GPT-4</span>
     </div>
 </div>
 """, unsafe_allow_html=True)
 
-# ── Global UI (injected every render — no session gate) ───────────────────────
-st.markdown("""
-<style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Space+Grotesk:wght@400;500;600;700&display=swap');
-*{font-family:'Inter',sans-serif;box-sizing:border-box}
-@keyframes fadeUp{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:translateY(0)}}
-@keyframes fadeIn{from{opacity:0}to{opacity:1}}
-@keyframes shimmer{0%,100%{background-position:0% 50%}50%{background-position:100% 50%}}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:.6}}
-@keyframes spin{to{transform:rotate(360deg)}}
-h1{font-family:'Space Grotesk',sans-serif !important;font-weight:800 !important;color:#c4b5fd !important}
-h2{font-family:'Space Grotesk',sans-serif !important;font-weight:700 !important;color:#a5b4fc !important;font-size:1.4rem !important;margin-bottom:.8rem !important}
-h3{font-family:'Space Grotesk',sans-serif !important;font-weight:600 !important;color:#93c5fd !important;font-size:1.1rem !important}
-</style>
-""", unsafe_allow_html=True)
-# ── Glassmorphism design system ───────────────────────────────────────────────
-st.markdown("""<style>
-/* ═══════════════════════════════════════════════════════════
-   GLASSMORPHISM DESIGN SYSTEM — Deep Space Theme
-═══════════════════════════════════════════════════════════ */
-:root {
-    --c1:#6366f1; --c2:#8b5cf6; --c3:#a855f7; --c4:#06b6d4; --c5:#10b981;
-    --warn:#f59e0b; --danger:#ef4444;
-    --text:#f1f5f9; --text-muted:rgba(241,245,249,0.55);
-    --glass:rgba(255,255,255,0.06); --glass-border:rgba(255,255,255,0.12);
-    --glass-hover:rgba(255,255,255,0.1);
-    --radius:16px; --radius-sm:10px;
-    --shadow:0 8px 32px rgba(0,0,0,0.4); --shadow-sm:0 4px 16px rgba(0,0,0,0.25);
-    --glow:0 0 40px rgba(99,102,241,0.2);
-}
+# ── Glassmorphism design system (CSS already loaded above from file) ──────────
 
-/* App background — animated deep space */
-[data-testid="stAppViewContainer"] {
-    background:
-        radial-gradient(ellipse at 15% 15%, rgba(99,102,241,0.2) 0%, transparent 45%),
-        radial-gradient(ellipse at 85% 85%, rgba(168,85,247,0.18) 0%, transparent 45%),
-        radial-gradient(ellipse at 50% 50%, rgba(6,182,212,0.07) 0%, transparent 65%),
-        linear-gradient(135deg,#060612 0%,#0d0b1e 40%,#0a0f1e 70%,#060612 100%) !important;
-    min-height:100vh;
-}
-
-/* ── MAIN CONTENT TEXT ── */
-.main { background:transparent !important; color:#f1f5f9 !important; }
-.main .block-container { padding:1.2rem 2rem 3rem !important; max-width:1440px !important; }
-/* Force all main text to be light */
-.main p, .main span, .main div, .main li, .main td, .main th,
-.main .stMarkdown, .main .stMarkdown *,
-[data-testid="stMarkdownContainer"], [data-testid="stMarkdownContainer"] * {
-    color:#f1f5f9 !important;
-}
-/* Headings */
-.main h1,.main h2,.main h3,.main h4,.main h5,.main h6 { color:#c4b5fd !important; }
-/* Labels for all widgets */
-.stTextInput label, .stTextArea label, .stNumberInput label,
-.stSelectbox label, .stSlider label, .stCheckbox label,
-.stRadio label, .stMultiSelect label, .stFileUploader label,
-.stDateInput label, .stTimeInput label, .stColorPicker label,
-label, .stForm label {
-    color:rgba(241,245,249,0.8) !important;
-    -webkit-text-fill-color:rgba(241,245,249,0.8) !important;
-}
-/* Checkbox and radio text */
-.stCheckbox span, .stRadio span,
-.stCheckbox p, .stRadio p {
-    color:rgba(241,245,249,0.85) !important;
-    -webkit-text-fill-color:rgba(241,245,249,0.85) !important;
-}
-/* Info/warning/error/success boxes */
-.stAlert, [data-testid="stAlert"],
-.stAlert *, [data-testid="stAlert"] * {
-    color:#f1f5f9 !important;
-    -webkit-text-fill-color:#f1f5f9 !important;
-}
-/* Captions */
-.stCaption, .stCaption *, small, .stText {
-    color:rgba(241,245,249,0.45) !important;
-}
-/* Info boxes specifically */
-[data-testid="stInfo"], [data-testid="stInfo"] *,
-[data-testid="stWarning"], [data-testid="stWarning"] *,
-[data-testid="stError"], [data-testid="stError"] *,
-[data-testid="stSuccess"], [data-testid="stSuccess"] * {
-    color:#f1f5f9 !important;
-    -webkit-text-fill-color:#f1f5f9 !important;
-}
-
-/* ── SIDEBAR ── */
-[data-testid="stSidebar"] {
-    background:linear-gradient(180deg,#0a081e 0%,#0f0c28 50%,#080619 100%) !important;
-    border-right:1px solid rgba(99,102,241,0.25) !important;
-    box-shadow:4px 0 40px rgba(0,0,0,0.7) !important;
-}
-/* Force ALL sidebar text white */
-[data-testid="stSidebar"],
-[data-testid="stSidebar"] *,
-[data-testid="stSidebar"] p,
-[data-testid="stSidebar"] span,
-[data-testid="stSidebar"] div,
-[data-testid="stSidebar"] label,
-[data-testid="stSidebar"] small,
-[data-testid="stSidebar"] .stMarkdown,
-[data-testid="stSidebar"] .stMarkdown *,
-[data-testid="stSidebar"] [data-testid="stMarkdownContainer"],
-[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] * {
-    color:rgba(241,245,249,0.92) !important;
-    -webkit-text-fill-color:rgba(241,245,249,0.92) !important;
-}
-/* Sidebar selectbox */
-[data-testid="stSidebar"] .stSelectbox>div>div,
-[data-testid="stSidebar"] .stSelectbox>div>div>div,
-[data-testid="stSidebar"] .stSelectbox [data-baseweb="select"] {
-    background:rgba(255,255,255,0.08) !important;
-    border:1px solid rgba(255,255,255,0.18) !important;
-    border-radius:10px !important;
-    color:rgba(241,245,249,0.92) !important;
-}
-[data-testid="stSidebar"] .stSelectbox [data-baseweb="select"] * {
-    color:rgba(241,245,249,0.92) !important;
-    -webkit-text-fill-color:rgba(241,245,249,0.92) !important;
-}
-/* Sidebar buttons */
-[data-testid="stSidebar"] .stButton>button {
-    background:rgba(99,102,241,0.15) !important;
-    border:1px solid rgba(99,102,241,0.3) !important;
-    color:rgba(241,245,249,0.92) !important;
-    -webkit-text-fill-color:rgba(241,245,249,0.92) !important;
-}
-[data-testid="stSidebar"] .stButton>button:hover {
-    background:rgba(99,102,241,0.3) !important;
-    border-color:rgba(99,102,241,0.6) !important;
-}
-
-/* Metric cards */
-[data-testid="metric-container"] {
-    background:var(--glass) !important;
-    backdrop-filter:blur(20px) !important;
-    -webkit-backdrop-filter:blur(20px) !important;
-    border:1px solid var(--glass-border) !important;
-    border-radius:var(--radius) !important;
-    padding:1.2rem 1.5rem !important;
-    box-shadow:var(--shadow-sm),inset 0 1px 0 rgba(255,255,255,0.08) !important;
-    transition:transform .2s,box-shadow .2s !important;
-}
-[data-testid="metric-container"]:hover {
-    transform:translateY(-4px) !important;
-    box-shadow:var(--shadow),var(--glow) !important;
-    border-color:rgba(99,102,241,0.35) !important;
-}
-[data-testid="stMetricValue"] {
-    font-family:'Space Grotesk',sans-serif !important;
-    font-size:2rem !important; font-weight:800 !important;
-    background:linear-gradient(135deg,var(--c1),var(--c4)) !important;
-    -webkit-background-clip:text !important; -webkit-text-fill-color:transparent !important;
-}
-[data-testid="stMetricLabel"] {
-    font-size:.78rem !important; color:var(--text-muted) !important;
-    font-weight:600 !important; text-transform:uppercase !important; letter-spacing:.5px !important;
-}
-
-/* Buttons */
-.stButton>button,
-[data-testid="stFormSubmitButton"]>button,
-.stFormSubmitButton>button {
-    background:linear-gradient(135deg,var(--c1),var(--c2),var(--c3)) !important;
-    color:white !important;
-    -webkit-text-fill-color:white !important;
-    border:none !important;
-    border-radius:var(--radius-sm) !important;
-    padding:.65rem 1.8rem !important; font-weight:700 !important;
-    box-shadow:0 4px 20px rgba(99,102,241,0.4),inset 0 1px 0 rgba(255,255,255,0.15) !important;
-    transition:all .25s ease !important;
-}
-.stButton>button p, .stButton>button span,
-[data-testid="stFormSubmitButton"]>button p,
-[data-testid="stFormSubmitButton"]>button span {
-    color:white !important;
-    -webkit-text-fill-color:white !important;
-}
-.stButton>button:hover,
-[data-testid="stFormSubmitButton"]>button:hover {
-    transform:translateY(-2px) !important;
-    box-shadow:0 8px 30px rgba(99,102,241,0.55) !important;
-}
-.stButton>button[kind="secondary"] {
-    background:var(--glass) !important;
-    border:1px solid var(--glass-border) !important;
-    color:var(--text) !important;
-    -webkit-text-fill-color:var(--text) !important;
-    box-shadow:var(--shadow-sm) !important;
-}
-.stButton>button[kind="secondary"]:hover {
-    background:var(--glass-hover) !important;
-    border-color:rgba(99,102,241,0.4) !important;
-}
-.stDownloadButton>button {
-    background:linear-gradient(135deg,var(--c5),#059669) !important;
-    color:white !important; border:none !important;
-    border-radius:var(--radius-sm) !important; font-weight:700 !important;
-    box-shadow:0 4px 20px rgba(16,185,129,0.35) !important;
-}
-.stDownloadButton>button:hover { transform:translateY(-2px) !important; }
-
-/* ── INPUTS ── */
-/* Target baseweb wrapper — this is what Streamlit actually renders */
-[data-baseweb="input"],
-[data-baseweb="base-input"] {
-    background:rgba(20,18,50,0.9) !important;
-    border:1.5px solid rgba(255,255,255,0.15) !important;
-    border-radius:var(--radius-sm) !important;
-}
-[data-baseweb="input"]:focus-within,
-[data-baseweb="base-input"]:focus-within {
-    border-color:#6366f1 !important;
-    background:rgba(30,28,58,0.95) !important;
-    box-shadow:0 0 0 3px rgba(99,102,241,0.2) !important;
-}
-/* The actual input element */
-[data-baseweb="input"] input,
-[data-baseweb="base-input"] input,
-.stTextInput>div>div>input,
-.stTextArea>div>div>textarea,
-.stNumberInput>div>div>input {
-    background:transparent !important;
-    color:#f1f5f9 !important;
-    -webkit-text-fill-color:#f1f5f9 !important;
-    caret-color:#f1f5f9 !important;
-    padding:.65rem 1rem !important;
-    transition:all .2s !important;
-}
-/* ── AUTOFILL override ── */
-input:-webkit-autofill,
-input:-webkit-autofill:hover,
-input:-webkit-autofill:focus,
-input:-webkit-autofill:active {
-    -webkit-box-shadow: 0 0 0 1000px #14123a inset !important;
-    box-shadow: 0 0 0 1000px #14123a inset !important;
-    -webkit-text-fill-color: #f1f5f9 !important;
-    caret-color: #f1f5f9 !important;
-    transition: background-color 9999s ease-in-out 0s !important;
-}
-[data-baseweb="input"] input:focus,
-[data-baseweb="base-input"] input:focus,
-.stTextInput>div>div>input:focus,
-.stTextArea>div>div>textarea:focus {
-    color:#f1f5f9 !important;
-    -webkit-text-fill-color:#f1f5f9 !important;
-}
-.stTextInput>div>div>input::placeholder,
-.stTextArea>div>div>textarea::placeholder,
-input::placeholder { color:rgba(241,245,249,0.3) !important; -webkit-text-fill-color:rgba(241,245,249,0.3) !important; }
-/* Password eye icon */
-[data-baseweb="input"] div, [data-baseweb="base-input"] div {
-    background:transparent !important;
-    color:rgba(241,245,249,0.5) !important;
-}
-[data-baseweb="input"] button svg,
-[data-baseweb="base-input"] button svg,
-button[aria-label="Show password text"] svg,
-button[aria-label="Hide password text"] svg {
-    fill:rgba(241,245,249,0.85) !important;
-    stroke:rgba(241,245,249,0.85) !important;
-}
-
-/* ── SELECTBOX ── */
-[data-baseweb="select"],
-[data-baseweb="select"] > div {
-    background:rgba(20,18,50,0.9) !important;
-    border:1.5px solid rgba(255,255,255,0.15) !important;
-    border-radius:var(--radius-sm) !important;
-    color:#f1f5f9 !important;
-}
-[data-baseweb="select"]:hover > div,
-.stSelectbox>div>div:hover,.stMultiSelect>div>div:hover {
-    border-color:rgba(99,102,241,0.5) !important;
-}
-/* Selected value text */
-[data-baseweb="select"] span,
-[data-baseweb="select"] div,
-.stSelectbox>div>div>div,
-.stMultiSelect>div>div>div {
-    color:#f1f5f9 !important;
-    -webkit-text-fill-color:#f1f5f9 !important;
-    background:transparent !important;
-}
-/* Dropdown menu */
-[data-baseweb="popover"], [data-baseweb="popover"] *,
-[data-baseweb="menu"], [data-baseweb="menu"] * {
-    background:#0d0b1e !important;
-    color:#f1f5f9 !important;
-    -webkit-text-fill-color:#f1f5f9 !important;
-    border-color:rgba(255,255,255,0.1) !important;
-}
-[data-baseweb="option"] {
-    color:#f1f5f9 !important;
-    -webkit-text-fill-color:#f1f5f9 !important;
-}
-[data-baseweb="option"]:hover,
-[data-baseweb="option"][aria-selected="true"] {
-    background:rgba(99,102,241,0.25) !important;
-}
-
-/* Tabs */
-.stTabs [data-baseweb="tab-list"] {
-    gap:4px !important;
-    background:rgba(255,255,255,0.04) !important;
-    backdrop-filter:blur(10px) !important;
-    padding:5px !important; border-radius:14px !important;
-    border:1px solid rgba(255,255,255,0.08) !important;
-}
-.stTabs [data-baseweb="tab"] {
-    border-radius:10px !important; padding:9px 18px !important;
-    font-weight:600 !important; font-size:.85rem !important;
-    transition:all .2s !important;
-    color:rgba(241,245,249,0.55) !important; background:transparent !important;
-}
-.stTabs [data-baseweb="tab"]:hover {
-    background:rgba(99,102,241,0.12) !important;
-    color:rgba(241,245,249,0.9) !important;
-}
-.stTabs [data-baseweb="tab"][aria-selected="true"] {
-    background:linear-gradient(135deg,var(--c1),var(--c2)) !important;
-    color:white !important;
-    box-shadow:0 4px 16px rgba(99,102,241,0.4) !important;
-}
-
-/* File uploader */
-[data-testid="stFileUploader"] {
-    background:rgba(99,102,241,0.06) !important;
-    border:2px dashed rgba(99,102,241,0.4) !important;
-    border-radius:var(--radius) !important;
-    backdrop-filter:blur(10px) !important;
-}
-[data-testid="stFileUploader"]:hover {
-    border-color:var(--c2) !important;
-    background:rgba(99,102,241,0.1) !important;
-    box-shadow:0 8px 30px rgba(99,102,241,0.2) !important;
-    transform:translateY(-2px) !important;
-}
-/* Force all text inside uploader to be light */
-[data-testid="stFileUploader"] *,
-[data-testid="stFileUploader"] p,
-[data-testid="stFileUploader"] span,
-[data-testid="stFileUploader"] div,
-[data-testid="stFileUploader"] small,
-[data-testid="stFileUploader"] label {
-    color:#f1f5f9 !important;
-    -webkit-text-fill-color:#f1f5f9 !important;
-}
-/* The "Browse files" button inside uploader */
-[data-testid="stFileUploader"] button,
-[data-testid="stFileUploaderDropzone"] button {
-    background:rgba(99,102,241,0.2) !important;
-    border:1px solid rgba(99,102,241,0.4) !important;
-    color:#f1f5f9 !important;
-    -webkit-text-fill-color:#f1f5f9 !important;
-    border-radius:8px !important;
-}
-[data-testid="stFileUploader"] button:hover,
-[data-testid="stFileUploaderDropzone"] button:hover {
-    background:rgba(99,102,241,0.35) !important;
-}
-/* Dropzone area */
-[data-testid="stFileUploaderDropzone"] {
-    background:transparent !important;
-}
-[data-testid="stFileUploaderDropzone"] * {
-    color:#f1f5f9 !important;
-    -webkit-text-fill-color:#f1f5f9 !important;
-}
-
-/* Alerts */
-.stAlert,[data-testid="stAlert"] {
-    border-radius:var(--radius) !important; border:none !important;
-    border-left:3px solid var(--c1) !important;
-    background:rgba(99,102,241,0.08) !important;
-    backdrop-filter:blur(10px) !important;
-}
-.stAlert *,[data-testid="stAlert"] * { color:var(--text) !important; }
-
-/* ── EXPANDERS ── */
-.streamlit-expanderHeader {
-    background:rgba(255,255,255,0.06) !important;
-    backdrop-filter:blur(10px) !important;
-    border-radius:var(--radius-sm) !important;
-    border:1px solid rgba(255,255,255,0.12) !important;
-    font-weight:600 !important;
-    color:#f1f5f9 !important;
-    -webkit-text-fill-color:#f1f5f9 !important;
-}
-.streamlit-expanderHeader:hover { background:rgba(255,255,255,0.1) !important; }
-.streamlit-expanderHeader * {
-    color:#f1f5f9 !important;
-    -webkit-text-fill-color:#f1f5f9 !important;
-}
-.streamlit-expanderContent {
-    background:rgba(255,255,255,0.03) !important;
-    border:1px solid rgba(255,255,255,0.08) !important;
-    border-top:none !important;
-}
-.streamlit-expanderContent * {
-    color:#f1f5f9 !important;
-}
-
-/* ── DATAFRAME ── */
-[data-testid="stDataFrame"] {
-    background:rgba(255,255,255,0.04) !important;
-    border-radius:var(--radius) !important;
-    border:1px solid rgba(255,255,255,0.1) !important;
-}
-[data-testid="stDataFrame"] * { color:#f1f5f9 !important; }
-
-/* ── CODE ── */
-.stCodeBlock, .stCodeBlock pre, code, pre {
-    background:rgba(255,255,255,0.05) !important;
-    color:#a5b4fc !important;
-    border:1px solid rgba(255,255,255,0.08) !important;
-    border-radius:var(--radius-sm) !important;
-}
-
-/* ── MISC ── */
-.stSlider>div>div>div { background:linear-gradient(90deg,#6366f1,#06b6d4) !important; }
-hr { border-color:rgba(255,255,255,0.08) !important; }
-.stCaption, .stCaption * { color:rgba(241,245,249,0.4) !important; }
-.stSpinner>div { color:#6366f1 !important; }
-.stProgress>div>div { background:linear-gradient(90deg,#6366f1,#06b6d4) !important; }
-[data-testid="stForm"] {
-    background:rgba(255,255,255,0.03) !important;
-    border:1px solid rgba(255,255,255,0.1) !important;
-    border-radius:var(--radius) !important;
-    backdrop-filter:blur(10px) !important;
-}
-::-webkit-scrollbar { width:6px; height:6px; }
-::-webkit-scrollbar-track { background:rgba(255,255,255,0.03); border-radius:6px; }
-::-webkit-scrollbar-thumb { background:linear-gradient(180deg,#6366f1,#8b5cf6); border-radius:6px; }
-
-/* Tabs */
-.stTabs [data-baseweb="tab-list"] {
-    gap:4px !important;
-    background:rgba(255,255,255,0.04) !important;
-    backdrop-filter:blur(10px) !important;
-    padding:5px !important; border-radius:14px !important;
-    border:1px solid rgba(255,255,255,0.08) !important;
-}
-.stTabs [data-baseweb="tab"] {
-    border-radius:10px !important; padding:9px 18px !important;
-    font-weight:600 !important; font-size:.85rem !important;
-    transition:all .2s !important;
-    color:rgba(241,245,249,0.6) !important;
-    -webkit-text-fill-color:rgba(241,245,249,0.6) !important;
-    background:transparent !important;
-}
-.stTabs [data-baseweb="tab"]:hover {
-    background:rgba(99,102,241,0.12) !important;
-    color:rgba(241,245,249,0.95) !important;
-    -webkit-text-fill-color:rgba(241,245,249,0.95) !important;
-}
-.stTabs [data-baseweb="tab"][aria-selected="true"] {
-    background:linear-gradient(135deg,#6366f1,#8b5cf6) !important;
-    color:white !important;
-    -webkit-text-fill-color:white !important;
-    box-shadow:0 4px 16px rgba(99,102,241,0.4) !important;
-}
-.stTabs [data-baseweb="tab"][aria-selected="true"] * {
-    color:white !important;
-    -webkit-text-fill-color:white !important;
-}
-
-/* Custom components */
-.glass-card {
-    background:rgba(255,255,255,0.05);
-    backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px);
-    border:1px solid rgba(255,255,255,0.1);
-    border-radius:20px; padding:1.5rem;
-    box-shadow:0 8px 32px rgba(0,0,0,0.3),inset 0 1px 0 rgba(255,255,255,0.08);
-    transition:all .25s;
-}
-.glass-card:hover {
-    border-color:rgba(99,102,241,0.3);
-    box-shadow:0 12px 40px rgba(0,0,0,0.4),0 0 30px rgba(99,102,241,0.12);
-    transform:translateY(-3px);
-}
-.kpi-card {
-    background:rgba(255,255,255,0.05);
-    backdrop-filter:blur(20px);
-    border:1px solid rgba(255,255,255,0.1);
-    border-radius:18px; padding:1.4rem 1.6rem;
-    box-shadow:0 4px 24px rgba(0,0,0,0.3);
-    transition:all .25s; position:relative; overflow:hidden;
-}
-.kpi-card::before {
-    content:''; position:absolute; top:0; left:0; right:0; height:3px;
-    background:linear-gradient(90deg,#6366f1,#06b6d4);
-}
-.kpi-card:hover {
-    transform:translateY(-4px);
-    box-shadow:0 12px 40px rgba(0,0,0,0.4),0 0 30px rgba(99,102,241,0.15);
-    border-color:rgba(99,102,241,0.3);
-}
-.kpi-value {
-    font-family:'Space Grotesk',sans-serif; font-size:2rem; font-weight:800;
-    background:linear-gradient(135deg,var(--c1),var(--c4));
-    -webkit-background-clip:text; -webkit-text-fill-color:transparent;
-}
-.kpi-label { font-size:.75rem; color:rgba(241,245,249,0.5); font-weight:600; text-transform:uppercase; letter-spacing:.6px; margin-top:.3rem; }
-.chat-bubble-user {
-    background:linear-gradient(135deg,#6366f1,#8b5cf6); color:white;
-    border-radius:18px 18px 4px 18px; padding:.9rem 1.2rem;
-    margin:.5rem 0; max-width:80%; margin-left:auto; font-size:.92rem;
-    box-shadow:0 4px 20px rgba(99,102,241,0.35);
-}
-.chat-bubble-ai {
-    background:rgba(255,255,255,0.06); backdrop-filter:blur(10px);
-    color:#f1f5f9; border:1px solid rgba(255,255,255,0.1);
-    border-radius:18px 18px 18px 4px; padding:.9rem 1.2rem;
-    margin:.5rem 0; max-width:85%; font-size:.92rem;
-    box-shadow:0 4px 16px rgba(0,0,0,0.2);
-}
-.badge { display:inline-block; padding:.25rem .75rem; border-radius:50px; font-size:.72rem; font-weight:700; letter-spacing:.5px; }
-.badge-primary { background:rgba(99,102,241,0.15); color:#a5b4fc; border:1px solid rgba(99,102,241,0.3); }
-.badge-success { background:rgba(16,185,129,0.15); color:#6ee7b7; border:1px solid rgba(16,185,129,0.3); }
-.badge-warn    { background:rgba(245,158,11,0.15);  color:#fde68a; border:1px solid rgba(245,158,11,0.3); }
-.badge-danger  { background:rgba(239,68,68,0.15);   color:#fca5a5; border:1px solid rgba(239,68,68,0.3); }
-.divider { height:1px; background:linear-gradient(90deg,transparent,rgba(255,255,255,0.1),transparent); margin:1.5rem 0; }
-@keyframes fadeUp  { from{opacity:0;transform:translateY(20px)} to{opacity:1;transform:translateY(0)} }
-@keyframes fadeIn  { from{opacity:0} to{opacity:1} }
-@keyframes glow    { 0%,100%{box-shadow:0 0 20px rgba(99,102,241,0.3)} 50%{box-shadow:0 0 40px rgba(99,102,241,0.6)} }
-@keyframes float   { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-8px)} }
-</style>""", unsafe_allow_html=True)
-
-# ── Dark mode — deeper background variant ─────────────────────────────────────
+# ── Dark mode — add CSS class instead of re-injecting styles ─────────────────
 if st.session_state.get("display_mode") == "Dark":
-    st.markdown("""<style>
-[data-testid="stAppViewContainer"] {
-    background:
-        radial-gradient(ellipse at 15% 15%, rgba(99,102,241,0.12) 0%, transparent 45%),
-        radial-gradient(ellipse at 85% 85%, rgba(168,85,247,0.1) 0%, transparent 45%),
-        linear-gradient(135deg,#020208 0%,#06051a 40%,#040810 70%,#020208 100%) !important;
-}
-</style>""", unsafe_allow_html=True)
+    st.markdown("""<script>
+    document.querySelector('[data-testid="stAppViewContainer"]')?.classList.add('dark-mode');
+    </script>""", unsafe_allow_html=True)
 
-# Import modules
+# Import modules — use service layer for caching
+from services.data_service import DataService
+from services.ai_service import AIService
+# Keep direct imports as fallback aliases so existing page code still works
 from data_pipeline.loader import load_dataset, get_dataset_info
 from data_pipeline.cleaner import clean_data, detect_column_types
 from ai_agent.controller_agent import decide_task
@@ -623,7 +152,7 @@ from ai_agent.insight_agent import generate_insight
 from ai_agent.ml_agent import detect_anomalies
 from dashboards.chart_factory import ChartFactory
 
-# Initialize session state
+# ── Session state defaults ────────────────────────────────────────────────────
 if 'df' not in st.session_state:
     st.session_state.df = None
 if 'df_original' not in st.session_state:
@@ -633,145 +162,179 @@ if 'chat_history' not in st.session_state:
 if 'filters_applied' not in st.session_state:
     st.session_state.filters_applied = False
 if 'openai_api_key' not in st.session_state:
-    # Load from .env if available — use override=True to always get latest
     import os
     from dotenv import load_dotenv
     load_dotenv(override=True)
     key = os.getenv("OPENAI_API_KEY", "")
-    # Don't store placeholder
     st.session_state.openai_api_key = "" if key == "your_openai_api_key_here" else key
+
+# ── Restore dataset from temp file if session was refreshed ──────────────────
+if st.session_state.df is None:
+    try:
+        import os, pickle, tempfile
+        _uid = st.session_state.get("current_user", {}).get("id", "")
+        if _uid:
+            _df_path = os.path.join(tempfile.gettempdir(), f"ai_analyst_df_{_uid}.pkl")
+            if os.path.exists(_df_path):
+                import pandas as _pd_restore
+                st.session_state.df = pickle.loads(open(_df_path, "rb").read())
+                st.session_state.df_original = st.session_state.df.copy()
+    except Exception:
+        pass
 
 # ── Sidebar ────────────────────────────────────────────────────────────────────
 _u = st.session_state.get("current_user", {})
 _uname = _u.get("name", "User")
 _urole = _u.get("role", "user")
 _is_admin = _urole == "admin"
+_is_admin_flag = _is_admin
 
-_avatar_bg = "linear-gradient(135deg,#ef4444,#dc2626)" if _is_admin else "linear-gradient(135deg,#6366f1,#a855f7)"
-_role_color = "#fca5a5" if _is_admin else "#a5b4fc"
-_role_icon = "🛡️" if _is_admin else "👤"
-_accent = "rgba(239,68,68,0.4)" if _is_admin else "rgba(99,102,241,0.4)"
+# Nav pages definition
+_NAV = [
+    ("📊", "Dashboard"),
+    ("📤", "Upload Dataset"),
+    ("💬", "AI Chat"),
+    ("🧠", "AI Analyst"),
+    ("🔬", "Advanced Analytics"),
+    ("📡", "Live Visualization"),
+    ("🔮", "AutoML"),
+    ("📈", "Reports"),
+    ("👤", "My Profile"),
+    ("⚙️", "Settings"),
+]
 
-st.sidebar.markdown(f"""
-<div style='padding:1.2rem 1rem 1rem;'>
-  <div style='display:flex;align-items:center;gap:.8rem;margin-bottom:.8rem'>
-    <div style='width:44px;height:44px;background:{_avatar_bg};
-        border-radius:14px;display:flex;align-items:center;justify-content:center;
-        font-size:1.15rem;font-weight:800;color:white;flex-shrink:0;
-        box-shadow:0 4px 16px {_accent},inset 0 1px 0 rgba(255,255,255,0.2)'>{_uname[0].upper()}</div>
-    <div style='overflow:hidden;flex:1'>
-      <div style='font-size:.92rem;font-weight:700;color:white;white-space:nowrap;
-          overflow:hidden;text-overflow:ellipsis;letter-spacing:-.2px'>{_uname}</div>
-      <div style='margin-top:.2rem'>
-        <span style='background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.12);
-            border-radius:20px;padding:.15rem .55rem;font-size:.68rem;font-weight:700;
-            color:{_role_color};letter-spacing:.4px'>{_role_icon} {_urole.upper()}</span>
+# Track selected page in session state
+if "_nav_page" not in st.session_state:
+    st.session_state["_nav_page"] = "Dashboard"
+
+# Handle admin nav overrides
+if st.session_state.pop("_goto_admin", False):
+    st.session_state["_nav_page"] = "Admin Panel"
+if st.session_state.pop("_goto_debug", False):
+    st.session_state["_nav_page"] = "Debug Agent"
+
+with st.sidebar:
+    # ── Brand ─────────────────────────────────────────────────────────────────
+    st.markdown("""
+    <div style='text-align:center;padding:1.2rem 0 .8rem'>
+      <div style='font-size:2rem'>📊</div>
+      <div style='font-family:Space Grotesk,sans-serif;font-size:1rem;font-weight:800;
+          color:#a5b4fc;letter-spacing:-.2px;margin-top:.2rem'>COGNIDATA</div>
+      <div style='font-size:.62rem;color:rgba(241,245,249,0.3);letter-spacing:1.5px;
+          text-transform:uppercase;margin-top:.1rem'>LLM Powered Data Analyst</div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.divider()
+
+    # ── User card ─────────────────────────────────────────────────────────────
+    _avatar_letter = _uname[0].upper()
+    _role_emoji = "🛡️" if _is_admin_flag else "👤"
+    _role_label = "Admin" if _is_admin_flag else "User"
+    _av_color = "#ef4444" if _is_admin_flag else "#6366f1"
+
+    st.markdown(f"""
+    <div style='display:flex;align-items:center;gap:.7rem;padding:.2rem .5rem .6rem'>
+      <div style='width:38px;height:38px;min-width:38px;background:{_av_color};
+          border-radius:10px;display:flex;align-items:center;justify-content:center;
+          font-size:1rem;font-weight:800;color:white'>{_avatar_letter}</div>
+      <div>
+        <div style='font-weight:700;font-size:.9rem;color:#f1f5f9'>{_uname}</div>
+        <div style='font-size:.72rem;color:rgba(241,245,249,0.45)'>{_role_emoji} {_role_label}</div>
       </div>
     </div>
-  </div>
-  <div style='height:1px;background:linear-gradient(90deg,transparent,{_accent},transparent)'></div>
-</div>
-""", unsafe_allow_html=True)
+    """, unsafe_allow_html=True)
 
-_user_pages = ["📊 Dashboard", "📤 Upload Dataset", "💬 AI Chat", "🧠 AI Analyst",
-               "🔬 Advanced Analytics", "📡 Live Visualization", "🔮 AutoML",
-               "📈 Reports", "👤 My Profile", "⚙️ Settings"]
+    st.divider()
 
-if _is_admin:
-    st.sidebar.markdown("""
-    <div style='padding:.1rem .8rem .3rem;font-size:.62rem;font-weight:800;
-        text-transform:uppercase;letter-spacing:1.4px;color:rgba(255,255,255,0.25)'>
-        Analytics Tools</div>""", unsafe_allow_html=True)
+    # ── Navigation buttons ────────────────────────────────────────────────────
+    _cur = st.session_state.get("_nav_page", "Dashboard")
+    for _icon, _label in _NAV:
+        _selected = _cur == _label
+        _btn_style = "primary" if _selected else "secondary"
+        if st.button(
+            f"{_icon}  {_label}",
+            use_container_width=True,
+            type=_btn_style,
+            key=f"nav_{_label}"
+        ):
+            st.session_state["_nav_page"] = _label
+            st.rerun()
 
-menu = st.sidebar.selectbox("Navigation", _user_pages, label_visibility="collapsed")
+    # ── Admin controls ────────────────────────────────────────────────────────
+    if _is_admin:
+        st.divider()
+        st.caption("🛡️ ADMIN")
+        _ac1, _ac2 = st.columns(2)
+        if _ac1.button("Admin", use_container_width=True, key="admin_nav_btn"):
+            st.session_state["_nav_page"] = "Admin Panel"
+            st.rerun()
+        if _ac2.button("Debug", use_container_width=True, key="debug_nav_btn"):
+            st.session_state["_nav_page"] = "Debug Agent"
+            st.rerun()
 
-if _is_admin:
-    st.sidebar.markdown("""
-    <div style='height:1px;background:linear-gradient(90deg,transparent,rgba(239,68,68,0.35),transparent);
-        margin:.5rem .5rem .3rem'></div>
-    <div style='padding:.1rem .8rem .3rem;font-size:.62rem;font-weight:800;
-        text-transform:uppercase;letter-spacing:1.4px;color:rgba(239,68,68,0.55)'>
-        🛡️ Admin Controls</div>""", unsafe_allow_html=True)
-    if st.sidebar.button("🛡️ Admin Panel", use_container_width=True, key="admin_nav_btn"):
-        st.session_state["_goto_admin"] = True
+    st.divider()
+
+    # ── Dataset status ────────────────────────────────────────────────────────
+    if st.session_state.get("df") is not None:
+        _df_s = st.session_state.df
+        st.success(f"✅ {_df_s.shape[0]:,} × {_df_s.shape[1]}")
+    else:
+        st.warning("No dataset")
+
+    st.caption("🤖 6 Agents · ⚡ Real-time · 🎨 150+ Charts · 🔮 AutoML")
+
+    st.divider()
+    if st.button("🚪 Sign Out", use_container_width=True, key="signout_btn"):
+        logout()
         st.rerun()
-    if st.sidebar.button("🛠️ Debug Agent", use_container_width=True, key="debug_nav_btn"):
-        st.session_state["_goto_debug"] = True
-        st.rerun()
 
-if st.session_state.pop("_goto_admin", False):
-    menu = "🛡️ Admin Panel"
+# Map nav page to menu routing key
+_menu_map = {
+    "Dashboard":          "📊 Dashboard",
+    "Upload Dataset":     "📤 Upload Dataset",
+    "AI Chat":            "💬 AI Chat",
+    "AI Analyst":         "🧠 AI Analyst",
+    "Advanced Analytics": "🔬 Advanced Analytics",
+    "Live Visualization": "📡 Live Visualization",
+    "AutoML":             "🔮 AutoML",
+    "Reports":            "📈 Reports",
+    "My Profile":         "👤 My Profile",
+    "Settings":           "⚙️ Settings",
+    "Admin Panel":        "🛡️ Admin Panel",
+    "Debug Agent":        "🛠️ Debug Agent",
+}
+menu = _menu_map.get(st.session_state.get("_nav_page", "Dashboard"), "📊 Dashboard")
 
-if st.session_state.pop("_goto_debug", False):
-    menu = "🛠️ Debug Agent"
-
-if st.sidebar.button("🚪 Sign Out", use_container_width=True):
-    logout()
-    st.rerun()
-
-# Dataset status pill
-st.sidebar.markdown("<div style='height:.4rem'></div>", unsafe_allow_html=True)
-if st.session_state.get("df") is not None:
-    _df_s = st.session_state.df
-    st.sidebar.markdown(f"""
-    <div style='background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.25);
-        border-radius:12px;padding:.6rem 1rem;margin:.2rem'>
-      <div style='display:flex;align-items:center;gap:.5rem'>
-        <div style='width:8px;height:8px;background:#10b981;border-radius:50%;
-            box-shadow:0 0 8px rgba(16,185,129,0.6)'></div>
-        <div>
-          <div style='color:#6ee7b7;font-weight:700;font-size:.78rem'>Dataset Active</div>
-          <div style='color:rgba(255,255,255,0.4);font-size:.7rem'>{_df_s.shape[0]:,} rows · {_df_s.shape[1]} cols</div>
-        </div>
-      </div>
-    </div>""", unsafe_allow_html=True)
-else:
-    st.sidebar.markdown("""
-    <div style='background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.2);
-        border-radius:12px;padding:.6rem 1rem;margin:.2rem'>
-      <div style='display:flex;align-items:center;gap:.5rem'>
-        <div style='width:8px;height:8px;background:#f59e0b;border-radius:50%;
-            box-shadow:0 0 8px rgba(245,158,11,0.5)'></div>
-        <div>
-          <div style='color:#fde68a;font-weight:700;font-size:.78rem'>No Dataset</div>
-          <div style='color:rgba(255,255,255,0.35);font-size:.7rem'>Upload to get started</div>
-        </div>
-      </div>
-    </div>""", unsafe_allow_html=True)
-
-st.sidebar.markdown("""
-<div style='height:1px;background:linear-gradient(90deg,transparent,rgba(255,255,255,0.07),transparent);margin:.7rem .5rem .5rem'></div>
-<div style='display:grid;grid-template-columns:1fr 1fr;gap:.3rem;padding:0 .5rem .8rem'>
-  <div style='background:rgba(99,102,241,0.1);border:1px solid rgba(99,102,241,0.2);border-radius:8px;padding:.4rem .6rem;font-size:.7rem;color:rgba(255,255,255,0.65)'>🤖 6 Agents</div>
-  <div style='background:rgba(6,182,212,0.1);border:1px solid rgba(6,182,212,0.2);border-radius:8px;padding:.4rem .6rem;font-size:.7rem;color:rgba(255,255,255,0.65)'>⚡ Real-time</div>
-  <div style='background:rgba(168,85,247,0.1);border:1px solid rgba(168,85,247,0.2);border-radius:8px;padding:.4rem .6rem;font-size:.7rem;color:rgba(255,255,255,0.65)'>🎨 150+ Charts</div>
-  <div style='background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.2);border-radius:8px;padding:.4rem .6rem;font-size:.7rem;color:rgba(255,255,255,0.65)'>🔮 AutoML</div>
-</div>""", unsafe_allow_html=True)
-
-# ── Notification sound (plays when new admin alert arrives) ──────────────────
+# ── Notification sound — DB check throttled to once every 15s ────────────────
+import time as _time
 if "platform_ready" in st.session_state and _is_admin:
-    try:
-        from app_platform.notifications.admin_notifier import get_admin_unread_count
-        _unread = get_admin_unread_count()
-        _prev_unread = st.session_state.get("_prev_unread_count", 0)
-        if _unread > _prev_unread:
-            st.markdown("""<script>
-            (function(){
-                try {
-                    var ctx = new (window.AudioContext || window.webkitAudioContext)();
-                    var osc = ctx.createOscillator();
-                    var gain = ctx.createGain();
-                    osc.connect(gain); gain.connect(ctx.destination);
-                    osc.type = 'sine'; osc.frequency.setValueAtTime(880, ctx.currentTime);
-                    gain.gain.setValueAtTime(0.3, ctx.currentTime);
-                    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.4);
-                    osc.start(ctx.currentTime); osc.stop(ctx.currentTime + 0.4);
-                } catch(e) {}
-            })();
-            </script>""", unsafe_allow_html=True)
-        st.session_state["_prev_unread_count"] = _unread
-    except Exception:
-        pass
+    _now = _time.time()
+    _last_notif_check = st.session_state.get("_last_notif_check", 0)
+    if _now - _last_notif_check >= 60:
+        try:
+            from app_platform.notifications.admin_notifier import get_admin_unread_count
+            _unread = get_admin_unread_count()
+            _prev_unread = st.session_state.get("_prev_unread_count", 0)
+            if _unread > _prev_unread:
+                st.markdown("""<script>
+                (function(){
+                    try {
+                        var ctx = new (window.AudioContext || window.webkitAudioContext)();
+                        var osc = ctx.createOscillator();
+                        var gain = ctx.createGain();
+                        osc.connect(gain); gain.connect(ctx.destination);
+                        osc.type = 'sine'; osc.frequency.setValueAtTime(880, ctx.currentTime);
+                        gain.gain.setValueAtTime(0.3, ctx.currentTime);
+                        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.4);
+                        osc.start(ctx.currentTime); osc.stop(ctx.currentTime + 0.4);
+                    } catch(e) {}
+                })();
+                </script>""", unsafe_allow_html=True)
+            st.session_state["_prev_unread_count"] = _unread
+            st.session_state["_last_notif_check"] = _now
+        except Exception:
+            pass
 
 
 st.markdown(f"""
@@ -780,35 +343,30 @@ st.markdown(f"""
     border:1px solid rgba(99,102,241,0.25);border-radius:20px;
     padding:1.5rem 2rem;margin-bottom:.8rem;position:relative;overflow:hidden;
     box-shadow:0 8px 40px rgba(0,0,0,0.3),inset 0 1px 0 rgba(255,255,255,0.08)'>
-  <div style='position:absolute;top:0;left:0;right:0;height:1px;
-      background:linear-gradient(90deg,transparent,rgba(99,102,241,0.6),rgba(6,182,212,0.4),transparent)'></div>
-  <div style='position:absolute;top:-80px;right:-40px;width:280px;height:280px;
-      background:radial-gradient(circle,rgba(99,102,241,0.15) 0%,transparent 70%);
-      border-radius:50%;pointer-events:none'></div>
+  <div style='position:absolute;top:0;left:0;right:0;height:2px;
+      background:linear-gradient(90deg,transparent,rgba(99,102,241,0.8),rgba(6,182,212,0.6),transparent)'></div>
   <div style='position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:1rem'>
     <div>
-      <div style='font-size:.65rem;font-weight:700;letter-spacing:2px;
-          color:rgba(165,180,252,0.7);text-transform:uppercase;margin-bottom:.4rem'>
-          ✦ AI-Powered Analytics Platform</div>
-      <div style='font-family:"Space Grotesk",sans-serif;font-size:1.75rem;font-weight:900;
-          color:white;letter-spacing:-.5px;line-height:1.15;margin-bottom:.3rem'>{APP_TITLE}</div>
-      <div style='color:rgba(255,255,255,0.45);font-size:.82rem'>
-          Multi-agent AI &nbsp;·&nbsp; AutoML &nbsp;·&nbsp; Real-time Visualizations
+      <div style='font-size:.62rem;font-weight:700;letter-spacing:2.5px;
+          color:rgba(165,180,252,0.6);text-transform:uppercase;margin-bottom:.4rem'>
+          ✦ COGNIDATA</div>
+      <div style='font-family:"Space Grotesk",sans-serif;font-size:1.8rem;font-weight:900;
+          background:linear-gradient(135deg,#e0e7ff,#a5b4fc,#67e8f9);
+          -webkit-background-clip:text;-webkit-text-fill-color:transparent;
+          letter-spacing:-.5px;line-height:1.15;margin-bottom:.3rem'>{APP_TITLE}</div>
+      <div style='color:rgba(255,255,255,0.4);font-size:.82rem'>
+          LLM Powered &nbsp;·&nbsp; Multi-Agent AI &nbsp;·&nbsp; AutoML &nbsp;·&nbsp; Real-time
       </div>
     </div>
-    <div style='display:flex;gap:.45rem;flex-wrap:wrap'>
-      <span style='display:inline-flex;align-items:center;gap:.35rem;
-          background:rgba(99,102,241,0.15);border:1px solid rgba(99,102,241,0.3);
-          border-radius:50px;padding:.3rem .85rem;font-size:.72rem;font-weight:600;color:#a5b4fc'>🚀 Real-time</span>
-      <span style='display:inline-flex;align-items:center;gap:.35rem;
-          background:rgba(168,85,247,0.15);border:1px solid rgba(168,85,247,0.3);
-          border-radius:50px;padding:.3rem .85rem;font-size:.72rem;font-weight:600;color:#d8b4fe'>🤖 Multi-Agent</span>
-      <span style='display:inline-flex;align-items:center;gap:.35rem;
-          background:rgba(6,182,212,0.12);border:1px solid rgba(6,182,212,0.3);
-          border-radius:50px;padding:.3rem .85rem;font-size:.72rem;font-weight:600;color:#67e8f9'>📊 Smart Viz</span>
-      <span style='display:inline-flex;align-items:center;gap:.35rem;
-          background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.3);
-          border-radius:50px;padding:.3rem .85rem;font-size:.72rem;font-weight:600;color:#6ee7b7'>🔮 AutoML</span>
+    <div style='display:flex;gap:.4rem;flex-wrap:wrap'>
+      <span style='background:rgba(99,102,241,0.15);border:1px solid rgba(99,102,241,0.3);
+          border-radius:50px;padding:.28rem .8rem;font-size:.7rem;font-weight:700;color:#a5b4fc'>🚀 Real-time</span>
+      <span style='background:rgba(168,85,247,0.15);border:1px solid rgba(168,85,247,0.3);
+          border-radius:50px;padding:.28rem .8rem;font-size:.7rem;font-weight:700;color:#d8b4fe'>🤖 Multi-Agent</span>
+      <span style='background:rgba(6,182,212,0.12);border:1px solid rgba(6,182,212,0.3);
+          border-radius:50px;padding:.28rem .8rem;font-size:.7rem;font-weight:700;color:#67e8f9'>📊 Smart Viz</span>
+      <span style='background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.3);
+          border-radius:50px;padding:.28rem .8rem;font-size:.7rem;font-weight:700;color:#6ee7b7'>🔮 AutoML</span>
     </div>
   </div>
 </div>
@@ -816,106 +374,54 @@ st.markdown(f"""
 
 # Menu routing
 if menu == "📤 Upload Dataset":
-    st.markdown("<h2>📤 Upload Your Dataset</h2>", unsafe_allow_html=True)
-    
-    # Create attractive upload section
+    st.title("📤 Upload Your Dataset")
+    st.caption("Supports CSV, Excel (.xlsx/.xls), and JSON files up to 200MB")
+
     col1, col2, col3 = st.columns([1, 2, 1])
-    
     with col2:
-        st.markdown("""
-        <div style='background:rgba(99,102,241,0.08);backdrop-filter:blur(20px);
-            padding:1.5rem;border-radius:16px;
-            border:1px solid rgba(99,102,241,0.2);text-align:center;margin-bottom:1rem'>
-            <div style='font-size:1.1rem;font-weight:700;color:#a5b4fc;margin-bottom:.5rem'>Drop Your Data Here</div>
-            <div style='color:rgba(241,245,249,0.45);font-size:.85rem'>Supports CSV, Excel, and JSON files</div>
-        </div>
-        """, unsafe_allow_html=True)
-        
         uploaded_file = st.file_uploader(
-            "Choose a file",
+            "Drop your file here or click to browse",
             type=["csv", "xlsx", "xls", "json"],
-            label_visibility="collapsed"
+            help="CSV, Excel, and JSON formats supported"
         )
     
     if uploaded_file:
         with st.spinner("🔄 Loading your data..."):
-            df = load_dataset(uploaded_file)
-        
+            df = DataService.load(uploaded_file)
+
         if df is not None:
             st.session_state.df = df
-            
-            # Success message with animation
-            st.success(f"✅ Dataset loaded successfully! ({uploaded_file.name})")
-            
-            # Show dataset info in attractive cards
-            st.markdown("<h3 style='margin-top: 2rem;'>📊 Dataset Overview</h3>", unsafe_allow_html=True)
-            
-            info = get_dataset_info(df)
+
+            # Persist to temp file so dataset survives browser refresh
+            try:
+                import pickle, tempfile, os as _os
+                _uid = st.session_state.get("current_user", {}).get("id", "")
+                if _uid:
+                    _df_path = _os.path.join(tempfile.gettempdir(), f"ai_analyst_df_{_uid}.pkl")
+                    open(_df_path, "wb").write(pickle.dumps(df))
+            except Exception:
+                pass
+
+            st.success(f"✅ **{uploaded_file.name}** loaded — {df.shape[0]:,} rows × {df.shape[1]} columns")
+
+            info = DataService.info(df)
+            st.subheader("📊 Dataset Overview")
             col1, col2, col3, col4 = st.columns(4)
-            
-            with col1:
-                st.markdown("""
-                <div style='background:linear-gradient(135deg,rgba(99,102,241,0.2),rgba(139,92,246,0.15));
-                            backdrop-filter:blur(20px);
-                            padding:1.5rem;border-radius:12px;text-align:center;color:white;
-                            border:1px solid rgba(99,102,241,0.3)'>
-                    <div style='font-size:2rem;font-weight:800;font-family:Space Grotesk,sans-serif'>{}</div>
-                    <div style='opacity:.7;margin-top:.3rem;font-size:.85rem'>Total Rows</div>
-                </div>
-                """.format(info['rows']), unsafe_allow_html=True)
-            
-            with col2:
-                st.markdown("""
-                <div style='background:linear-gradient(135deg,rgba(168,85,247,0.2),rgba(236,72,153,0.15));
-                            backdrop-filter:blur(20px);
-                            padding:1.5rem;border-radius:12px;text-align:center;color:white;
-                            border:1px solid rgba(168,85,247,0.3)'>
-                    <div style='font-size:2rem;font-weight:800;font-family:Space Grotesk,sans-serif'>{}</div>
-                    <div style='opacity:.7;margin-top:.3rem;font-size:.85rem'>Columns</div>
-                </div>
-                """.format(info['columns']), unsafe_allow_html=True)
-            
-            with col3:
-                st.markdown("""
-                <div style='background:linear-gradient(135deg,rgba(6,182,212,0.2),rgba(59,130,246,0.15));
-                            backdrop-filter:blur(20px);
-                            padding:1.5rem;border-radius:12px;text-align:center;color:white;
-                            border:1px solid rgba(6,182,212,0.3)'>
-                    <div style='font-size:2rem;font-weight:800;font-family:Space Grotesk,sans-serif'>{}</div>
-                    <div style='opacity:.7;margin-top:.3rem;font-size:.85rem'>Missing Values</div>
-                </div>
-                """.format(sum(info['missing_values'].values())), unsafe_allow_html=True)
-            
-            with col4:
-                memory_mb = df.memory_usage(deep=True).sum() / 1024 / 1024
-                st.markdown("""
-                <div style='background:linear-gradient(135deg,rgba(16,185,129,0.2),rgba(5,150,105,0.15));
-                            backdrop-filter:blur(20px);
-                            padding:1.5rem;border-radius:12px;text-align:center;color:white;
-                            border:1px solid rgba(16,185,129,0.3)'>
-                    <div style='font-size:2rem;font-weight:800;font-family:Space Grotesk,sans-serif'>{:.1f} MB</div>
-                    <div style='opacity:.7;margin-top:.3rem;font-size:.85rem'>Memory Usage</div>
-                </div>
-                """.format(memory_mb), unsafe_allow_html=True)
+            col1.metric("Total Rows",     f"{info['rows']:,}")
+            col2.metric("Columns",        info['columns'])
+            col3.metric("Missing Values", sum(info['missing_values'].values()))
+            col4.metric("Memory",         f"{info['memory_mb']:.1f} MB")
 
             # Data preview with tabs
-            st.markdown("<h3 style='margin-top: 2rem;'>👀 Data Preview</h3>", unsafe_allow_html=True)
-            
+            st.subheader("👀 Data Preview")
             tab1, tab2, tab3 = st.tabs(["📋 Table View", "📊 Statistics", "🔍 Column Info"])
-            
+
             with tab1:
-                st.dataframe(
-                    df.head(10), 
-                    use_container_width=True,
-                    height=400
-                )
-            
+                st.dataframe(df.head(10), use_container_width=True, height=380)
+
             with tab2:
-                st.dataframe(
-                    df.describe(),
-                    use_container_width=True
-                )
-            
+                st.dataframe(DataService.describe(df), use_container_width=True)
+
             with tab3:
                 col_info = pd.DataFrame({
                     'Column': df.columns,
@@ -925,91 +431,48 @@ if menu == "📤 Upload Dataset":
                     'Unique': [df[col].nunique() for col in df.columns]
                 })
                 st.dataframe(col_info, use_container_width=True)
-            
-            # Data cleaning options in an attractive card
-            st.markdown("<h3 style='margin-top: 2rem;'>🧹 Data Cleaning</h3>", unsafe_allow_html=True)
-            
-            col1, col2, col3 = st.columns([1, 1, 1])
-            
-            with col1:
-                remove_dup = st.checkbox("🔄 Remove duplicates", value=True)
-            with col2:
-                fill_missing = st.checkbox("📝 Fill missing values", value=True)
+
+            # Data cleaning
+            st.subheader("🧹 Data Cleaning")
+            col1, col2, col3 = st.columns(3)
+            remove_dup  = col1.checkbox("🔄 Remove duplicates", value=True)
+            fill_missing = col2.checkbox("📝 Fill missing values", value=True)
             with col3:
-                if st.button("✨ Clean Data", use_container_width=True):
-                    with st.spinner("🧹 Cleaning your data..."):
+                if st.button("✨ Clean Data", use_container_width=True, type="primary"):
+                    with st.spinner("Cleaning..."):
                         df_clean = clean_data(df, remove_dup, fill_missing)
                         st.session_state.df = df_clean
-                        st.success("✅ Data cleaned successfully!")
+                        st.success("✅ Data cleaned!")
                         st.balloons()
                         st.dataframe(df_clean.head(10), use_container_width=True)
 
 elif menu == "💬 AI Chat":
-    st.markdown("<h2>💬 Chat with Your Data</h2>", unsafe_allow_html=True)
-    
+    st.title("💬 Chat with Your Data")
+    st.caption("Ask questions in plain English — the AI agents handle the rest")
+
     if st.session_state.df is None:
-        st.markdown("""
-        <div style='background:linear-gradient(135deg,rgba(99,102,241,0.15),rgba(139,92,246,0.1));
-                    backdrop-filter:blur(20px);
-                    padding:3rem;border-radius:16px;text-align:center;color:white;
-                    border:1px solid rgba(99,102,241,0.25)'>
-            <div style='font-size:2rem;margin-bottom:.5rem'>⚠️</div>
-            <div style='font-size:1.3rem;font-weight:700;margin-bottom:.5rem'>No Dataset Loaded</div>
-            <div style='opacity:.6;font-size:.95rem'>Please upload a dataset first to start chatting!</div>
-        </div>
-        """, unsafe_allow_html=True)
+        st.info("📂 No dataset loaded. Upload a dataset first to start chatting.")
     else:
         df = st.session_state.df
-        
-        # Display dataset info in a card
+
         col1, col2, col3 = st.columns(3)
-        with col1:
-            st.metric("📊 Rows", f"{df.shape[0]:,}")
-        with col2:
-            st.metric("📋 Columns", df.shape[1])
-        with col3:
-            st.metric("💾 Size", f"{df.memory_usage(deep=True).sum() / 1024:.1f} KB")
-        
-        st.markdown("---")
-        
-        # Chat input with better styling
-        st.markdown("""
-        <div style='background:rgba(99,102,241,0.08);backdrop-filter:blur(20px);
-            padding:1.2rem 1.5rem;border-radius:12px;
-            border:1px solid rgba(99,102,241,0.2);margin-bottom:1rem'>
-            <div style='font-size:1rem;font-weight:700;color:#a5b4fc'>Ask Your Question</div>
-        </div>
-        """, unsafe_allow_html=True)
-        
-        question = st.text_input(
-            "Type your question here:", 
-            placeholder="e.g., What are the top 5 products by sales?",
-            label_visibility="collapsed"
-        )
-        
-        # Example questions
-        with st.expander("💡 Example Questions"):
-            col1, col2 = st.columns(2)
-            with col1:
-                st.markdown("""
-                - What are total sales by country?
-                - Show me top 5 products
-                - Calculate average revenue
-                - Filter data where sales > 10000
-                """)
-            with col2:
-                st.markdown("""
-                - Group by category and sum sales
-                - Find maximum sales value
-                - Count unique customers
-                - Show sales trends over time
-                """)
-        
+        col1.metric("Rows",    f"{df.shape[0]:,}")
+        col2.metric("Columns", df.shape[1])
+        col3.metric("Size",    f"{df.memory_usage(deep=True).sum()/1024:.1f} KB")
+
+        st.divider()
+
+        question = st.chat_input("Ask anything about your data…")
+
+        with st.expander("💡 Example questions"):
+            c1, c2 = st.columns(2)
+            c1.markdown("- What are total sales by country?\n- Show me top 5 products\n- Calculate average revenue")
+            c2.markdown("- Group by category and sum sales\n- Find maximum sales value\n- Detect anomalies")
+
         if question:
             with st.spinner("🤖 AI is analyzing your question..."):
-                # Determine task type
-                task_type = decide_task(question)
-                
+                task_type = AIService.decide_task(question)
+
                 st.markdown(f"""
                 <div style='background:rgba(99,102,241,0.1);backdrop-filter:blur(10px);
                     padding:.5rem 1rem;border-radius:8px;margin:1rem 0;
@@ -1018,65 +481,37 @@ elif menu == "💬 AI Chat":
                     <span style='color:rgba(241,245,249,0.8);margin-left:.5rem'>{task_type.upper()}</span>
                 </div>
                 """, unsafe_allow_html=True)
-                
-                # Execute based on task type
+
                 if task_type == "data":
-                    result, code, status = analyze_data(question, df)
-                    
-                    # Show generated code in an attractive expander
+                    result, code, status = AIService.analyze(question, df)
                     with st.expander("📝 View Generated Code", expanded=False):
                         st.code(code, language="python")
-                    
-                    # Show result
-                    if isinstance(result, pd.DataFrame) or isinstance(result, pd.Series):
+                    if isinstance(result, (pd.DataFrame, pd.Series)):
                         st.markdown("<h3>📊 Result</h3>", unsafe_allow_html=True)
-                        st.dataframe(result, use_container_width=True)
-                        
-                        # Auto-generate visualization
-                        fig = create_visualization(result)
+                        st.dataframe(DataService.tail(result if isinstance(result, pd.DataFrame) else result.to_frame(), 500), use_container_width=True)
+                        fig = AIService.visualize(result)
                         if fig:
                             st.markdown("<h3>📈 Visualization</h3>", unsafe_allow_html=True)
                             st.plotly_chart(fig, use_container_width=True)
                     else:
                         st.info(result)
-                
+
                 elif task_type == "insight":
-                    insights = generate_insight(df)
-                    st.markdown("""
-                    <div style='background:linear-gradient(135deg,rgba(99,102,241,0.15),rgba(139,92,246,0.1));
-                                backdrop-filter:blur(20px);
-                                padding:1.5rem;border-radius:12px;color:white;margin:1rem 0;
-                                border:1px solid rgba(99,102,241,0.25)'>
-                        <div style='font-size:1rem;font-weight:700;margin-bottom:.5rem'>AI-Generated Insights</div>
-                    </div>
-                    """, unsafe_allow_html=True)
-                    st.write(insights)
-                
+                    insights = AIService.insights(df)
+                    st.subheader("🧠 AI-Generated Insights")
+                    st.info(insights)
+
                 elif task_type == "anomaly":
-                    df_anomalies = detect_anomalies(df)
-                    st.markdown("<h3>🔍 Anomaly Detection Results</h3>", unsafe_allow_html=True)
+                    df_anomalies = AIService.anomalies(df)
+                    st.subheader("🔍 Anomaly Detection Results")
                     st.dataframe(df_anomalies[df_anomalies['is_anomaly']], use_container_width=True)
 
-                elif task_type == "ml":
-                    # Route ML questions through data agent (generates code)
-                    result, code, status = analyze_data(question, df)
+                elif task_type in ("ml", "visualization"):
+                    result, code, status = AIService.analyze(question, df)
                     with st.expander("📝 View Generated Code", expanded=False):
                         st.code(code, language="python")
                     if isinstance(result, (pd.DataFrame, pd.Series)):
-                        st.markdown("<h3>📊 Result</h3>", unsafe_allow_html=True)
-                        st.dataframe(result, use_container_width=True)
-                        fig = create_visualization(result)
-                        if fig:
-                            st.plotly_chart(fig, use_container_width=True)
-                    else:
-                        st.info(str(result))
-
-                elif task_type == "visualization":
-                    result, code, status = analyze_data(question, df)
-                    with st.expander("📝 View Generated Code", expanded=False):
-                        st.code(code, language="python")
-                    if isinstance(result, (pd.DataFrame, pd.Series)):
-                        fig = create_visualization(result)
+                        fig = AIService.visualize(result)
                         if fig:
                             st.markdown("<h3>📈 Visualization</h3>", unsafe_allow_html=True)
                             st.plotly_chart(fig, use_container_width=True)
@@ -1086,26 +521,11 @@ elif menu == "💬 AI Chat":
                         st.info(str(result))
 
 elif menu == "📊 Dashboard":
-    st.markdown("<h2>📊 Analytics Dashboard</h2>", unsafe_allow_html=True)
+    st.title("📊 Analytics Dashboard")
 
     if st.session_state.df is None:
-        st.markdown("""
-        <div style='background:linear-gradient(135deg,#0f0c29 0%,#302b63 50%,#24243e 100%);
-                    border-radius:16px;padding:2rem 2.5rem;color:white;margin-bottom:1.2rem;
-                    display:flex;align-items:center;gap:2rem;flex-wrap:wrap'>
-          <div style='font-size:3rem;line-height:1'>📂</div>
-          <div style='flex:1;min-width:200px'>
-            <div style='font-size:1.3rem;font-weight:800;margin-bottom:.3rem'>Upload Your Dataset</div>
-            <div style='color:rgba(255,255,255,0.55);font-size:.88rem'>Drop a CSV, Excel or JSON file to instantly load your dashboard</div>
-          </div>
-          <div style='display:flex;gap:.5rem'>
-            <span style='background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.2);border-radius:20px;padding:.25rem .75rem;font-size:.75rem;font-weight:600'>CSV</span>
-            <span style='background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.2);border-radius:20px;padding:.25rem .75rem;font-size:.75rem;font-weight:600'>Excel</span>
-            <span style='background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.2);border-radius:20px;padding:.25rem .75rem;font-size:.75rem;font-weight:600'>JSON</span>
-          </div>
-        </div>
-        """, unsafe_allow_html=True)
-
+        st.info("📂 No dataset loaded yet.")
+        st.subheader("Upload a dataset to get started")
         col_l, col_c, col_r = st.columns([1, 2, 1])
         with col_c:
             dash_upload = st.file_uploader(
@@ -1120,6 +540,15 @@ elif menu == "📊 Dashboard":
             if _df is not None:
                 st.session_state.df = _df
                 st.session_state.df_original = _df.copy()
+                # Persist to temp file
+                try:
+                    import pickle, tempfile, os as _os2
+                    _uid2 = st.session_state.get("current_user", {}).get("id", "")
+                    if _uid2:
+                        _df_path2 = _os2.path.join(tempfile.gettempdir(), f"ai_analyst_df_{_uid2}.pkl")
+                        open(_df_path2, "wb").write(pickle.dumps(_df))
+                except Exception:
+                    pass
                 st.success(f"✅ Loaded **{dash_upload.name}** — {_df.shape[0]:,} rows × {_df.shape[1]} cols")
                 st.rerun()
     else:
@@ -1135,9 +564,138 @@ elif menu == "📊 Dashboard":
         _pal_name = st.session_state.get("ui_theme", "Indigo (Default)").split(" ")[0]
         _tmpl = st.session_state.get("pref_chart_template", "plotly")
 
-        _dtab1, _dtab2, _dtab3, _dtab4, _dtab5 = st.tabs([
-            "📈 Overview", "🔍 Filter & Explore", "📊 Chart Builder", "🧩 Custom Dashboard", "🩺 Data Doctor"
+        _dtab0, _dtab1, _dtab2, _dtab3, _dtab4, _dtab5 = st.tabs([
+            "🏠 Power BI View", "📈 Overview", "🔍 Filter & Explore", "📊 Chart Builder", "🧩 Custom Dashboard", "🩺 Data Doctor"
         ])
+
+        # ── Tab 0: Power BI Overview ──────────────────────────────────────────
+        with _dtab0:
+            import plotly.express as _px0
+            import numpy as _np0
+
+            _nums0 = df.select_dtypes(include="number").columns.tolist()
+            _cats0 = df.select_dtypes(include="object").columns.tolist()
+
+            # ── KPI row ───────────────────────────────────────────────────────
+            st.markdown("#### 📦 Key Metrics")
+            _kpi_cols = st.columns(4)
+            _kpi_data = []
+            for _c in _nums0[:4]:
+                _kpi_data.append((_c, f"{df[_c].sum():,.0f}", f"avg {df[_c].mean():,.1f}"))
+            for _i, (_lbl, _val, _sub) in enumerate(_kpi_data):
+                _kpi_cols[_i].metric(_lbl.replace("_"," ").title(), _val, _sub)
+
+            st.divider()
+
+            # ── Row 1: Map + Top Rankings ─────────────────────────────────────
+            _mc1, _mc2 = st.columns([3, 2], gap="medium")
+
+            with _mc1:
+                st.markdown("#### 🌍 Geographic Distribution")
+                _lat_col = next((c for c in df.columns if "lat" in c.lower()), None)
+                _lon_col = next((c for c in df.columns if "lon" in c.lower() or "lng" in c.lower()), None)
+
+                if _lat_col and _lon_col and _nums0:
+                    _map_df = df[[_lat_col, _lon_col, _nums0[0]]].dropna().sample(min(800, len(df)))
+                    _map_fig = _px0.scatter_mapbox(
+                        _map_df, lat=_lat_col, lon=_lon_col,
+                        size=_map_df[_nums0[0]].abs().clip(lower=1),
+                        color=_nums0[0], color_continuous_scale="Viridis",
+                        mapbox_style="carto-darkmatter", zoom=2, height=380,
+                        title=f"Distribution by {_nums0[0]}",
+                    )
+                    _map_fig.update_layout(margin=dict(l=0,r=0,t=40,b=0),
+                                           paper_bgcolor="rgba(0,0,0,0)")
+                    st.plotly_chart(_map_fig, use_container_width=True)
+                else:
+                    # Demo world map with random data
+                    import pandas as _pd0
+                    _demo_map = _pd0.DataFrame({
+                        "city": ["New York","London","Tokyo","Mumbai","Sydney","Paris","Dubai","Singapore","Toronto","Berlin"],
+                        "lat":  [40.71, 51.51, 35.68, 19.08, -33.87, 48.85, 25.20, 1.35, 43.65, 52.52],
+                        "lon":  [-74.01,-0.13, 139.69, 72.88, 151.21, 2.35, 55.27, 103.82,-79.38, 13.40],
+                        "value":[95,88,92,75,70,85,80,90,72,83],
+                    })
+                    _map_fig = _px0.scatter_mapbox(
+                        _demo_map, lat="lat", lon="lon", size="value",
+                        color="value", hover_name="city",
+                        color_continuous_scale="Viridis",
+                        mapbox_style="carto-darkmatter", zoom=1, height=380,
+                        title="Global Distribution (demo — upload data with lat/lon)",
+                    )
+                    _map_fig.update_layout(margin=dict(l=0,r=0,t=40,b=0),
+                                           paper_bgcolor="rgba(0,0,0,0)")
+                    st.plotly_chart(_map_fig, use_container_width=True)
+
+            with _mc2:
+                st.markdown("#### 🏆 Top Rankings")
+                if _cats0 and _nums0:
+                    _rank_cat = _cats0[0]
+                    _rank_val = _nums0[0]
+                    _top = (df.groupby(_rank_cat)[_rank_val]
+                              .sum().sort_values(ascending=True).tail(8).reset_index())
+                    _rank_fig = _px0.bar(
+                        _top, x=_rank_val, y=_rank_cat, orientation="h",
+                        color=_rank_val, color_continuous_scale="Blues",
+                        template="plotly_dark", height=380,
+                        title=f"Top {_rank_cat} by {_rank_val}",
+                    )
+                    _rank_fig.update_layout(
+                        paper_bgcolor="rgba(0,0,0,0)",
+                        plot_bgcolor="rgba(0,0,0,0)",
+                        margin=dict(l=10,r=10,t=40,b=10),
+                        showlegend=False,
+                    )
+                    st.plotly_chart(_rank_fig, use_container_width=True)
+                else:
+                    st.info("Upload data with categorical + numeric columns for rankings.")
+
+            st.divider()
+
+            # ── Row 2: Trend + Distribution ───────────────────────────────────
+            _rc1, _rc2 = st.columns(2, gap="medium")
+
+            with _rc1:
+                st.markdown("#### 📈 Trend Analysis")
+                if _nums0:
+                    _trend_col = _nums0[0]
+                    _trend_fig = _px0.area(
+                        df.reset_index(), x="index", y=_trend_col,
+                        template="plotly_dark", height=280,
+                        color_discrete_sequence=["#6366f1"],
+                        title=f"{_trend_col} Trend",
+                    )
+                    _trend_fig.update_layout(
+                        paper_bgcolor="rgba(0,0,0,0)",
+                        plot_bgcolor="rgba(0,0,0,0)",
+                        margin=dict(l=10,r=10,t=40,b=10),
+                    )
+                    st.plotly_chart(_trend_fig, use_container_width=True)
+
+            with _rc2:
+                st.markdown("#### 🍩 Category Share")
+                if _cats0 and _nums0:
+                    _pie_agg = df.groupby(_cats0[0])[_nums0[0]].sum().reset_index()
+                    _pie_fig = _px0.pie(
+                        _pie_agg, names=_cats0[0], values=_nums0[0],
+                        template="plotly_dark", height=280, hole=0.45,
+                        title=f"{_nums0[0]} by {_cats0[0]}",
+                        color_discrete_sequence=_px0.colors.qualitative.Set2,
+                    )
+                    _pie_fig.update_layout(
+                        paper_bgcolor="rgba(0,0,0,0)",
+                        margin=dict(l=10,r=10,t=40,b=10),
+                    )
+                    st.plotly_chart(_pie_fig, use_container_width=True)
+                elif len(_nums0) >= 2:
+                    _corr_fig = _px0.imshow(
+                        df[_nums0[:6]].corr(), template="plotly_dark",
+                        color_continuous_scale="RdBu_r", text_auto=".2f",
+                        height=280, title="Correlation Matrix",
+                    )
+                    _corr_fig.update_layout(paper_bgcolor="rgba(0,0,0,0)",
+                                            margin=dict(l=10,r=10,t=40,b=10))
+                    st.plotly_chart(_corr_fig, use_container_width=True)
 
         # ── Tab 1: Overview ───────────────────────────────────────────────────
         with _dtab1:
@@ -1146,31 +704,26 @@ elif menu == "📊 Dashboard":
             _cats_d = df.select_dtypes(include="object").columns.tolist()
             _missing = int(df.isnull().sum().sum())
 
-            # KPI row
+            # KPI row — premium card metrics
             _kc1, _kc2, _kc3, _kc4, _kc5 = st.columns(5)
-            for _col, _val, _lbl, _clr in [
-                (_kc1, f"{len(df):,}", "Total Rows", "#6366f1"),
-                (_kc2, df.shape[1], "Columns", "#8b5cf6"),
-                (_kc3, len(_nums_d), "Numeric", "#10b981"),
-                (_kc4, len(_cats_d), "Categorical", "#f59e0b"),
-                (_kc5, _missing, "Missing", "#ef4444" if _missing else "#10b981"),
-            ]:
-                _col.markdown(f"""<div style='background:rgba(255,255,255,0.05);backdrop-filter:blur(20px);
-                    border-radius:14px;padding:1rem 1.2rem;
-                    border:1px solid rgba(255,255,255,0.1);border-top:3px solid {_clr};
-                    box-shadow:0 4px 20px rgba(0,0,0,0.3)'>
-                    <div style='font-size:.72rem;color:rgba(241,245,249,0.5);font-weight:600;
-                        text-transform:uppercase;letter-spacing:.5px'>{_lbl}</div>
-                    <div style='font-size:1.7rem;font-weight:800;color:{_clr};
-                        font-family:Space Grotesk,sans-serif'>{_val}</div>
-                    </div>""", unsafe_allow_html=True)
+            _kc1.metric("Total Rows",   f"{len(df):,}")
+            _kc2.metric("Columns",      df.shape[1])
+            _kc3.metric("Numeric",      len(_nums_d))
+            _kc4.metric("Categorical",  len(_cats_d))
+            _kc5.metric("Missing",      _missing,
+                        delta="⚠️ needs attention" if _missing else "✅ clean",
+                        delta_color="inverse" if _missing else "normal")
 
-            st.markdown("<div style='height:.6rem'></div>", unsafe_allow_html=True)
+            st.divider()
 
-            # Auto-generated overview charts
-            _charts = _factory.auto_overview(df, max_charts=6)
+            # Auto-generated overview charts — cached by df shape+columns hash
+            _df_sig = f"{df.shape}_{list(df.columns)[:8]}_{_tmpl}_{_pal_name}"
+            if st.session_state.get("_dash_charts_sig") != _df_sig:
+                st.session_state["_dash_charts"] = AIService.auto_charts(df, max_charts=6, template=_tmpl, palette=_pal_name)
+                st.session_state["_dash_charts_sig"] = _df_sig
+            _charts = st.session_state.get("_dash_charts", [])
             for _i in range(0, len(_charts), 2):
-                _cc1, _cc2 = st.columns(2)
+                _cc1, _cc2 = st.columns(2, gap="medium")
                 for _j, (_name, _fig) in enumerate(_charts[_i:_i+2]):
                     [_cc1, _cc2][_j].plotly_chart(_fig, use_container_width=True)
 
@@ -1319,15 +872,9 @@ elif menu == "📊 Dashboard":
         # ── Tab 5: Data Doctor ────────────────────────────────────────────────
         with _dtab5:
             from ai_agent.data_doctor import scan_dataset, auto_fix_dataset, get_recommended_packages, export_cleaned_data
-            
-            st.markdown("""
-            <div style='background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.25);
-                border-radius:12px;padding:.9rem 1.2rem;margin-bottom:1.2rem;font-size:.88rem;
-                color:rgba(241,245,249,0.75)'>
-              🩺 <b>Data Doctor</b> scans your dataset for issues, provides health scores, 
-              and offers one-click fixes for common data quality problems.
-            </div>""", unsafe_allow_html=True)
-            
+
+            st.caption("🩺 Data Doctor scans your dataset for issues, provides health scores, and offers one-click fixes.")
+
             col_scan, col_export = st.columns([3, 1])
             if col_scan.button("🔍 Scan Dataset", use_container_width=True, type="primary"):
                 with st.spinner("Scanning dataset for issues..."):
@@ -1465,32 +1012,16 @@ elif menu == "📊 Dashboard":
 
 elif menu == "🧠 AI Analyst":
     if st.session_state.df is None:
-        st.markdown("""
-        <div style='background:linear-gradient(135deg,rgba(99,102,241,0.15),rgba(139,92,246,0.1));
-                    backdrop-filter:blur(20px);
-                    padding:3rem;border-radius:16px;text-align:center;color:white;
-                    border:1px solid rgba(99,102,241,0.25)'>
-            <div style='font-size:2rem;margin-bottom:.5rem'>🧠</div>
-            <div style='font-size:1.3rem;font-weight:700;margin-bottom:.5rem'>AI Analyst</div>
-            <div style='opacity:.6;font-size:.95rem'>Upload a dataset first to start automated analysis!</div>
-        </div>
-        """, unsafe_allow_html=True)
+        st.title("🧠 AI Analyst")
+        st.info("📂 Upload a dataset first to start automated analysis.")
     else:
         with open("_pages/ai_analyst.py", encoding="utf-8") as _f:
             exec(compile(_f.read(), "_pages/ai_analyst.py", "exec"))
 
 elif menu == "🔬 Advanced Analytics":
     if st.session_state.df is None:
-        st.markdown("""
-        <div style='background:linear-gradient(135deg,rgba(99,102,241,0.15),rgba(139,92,246,0.1));
-                    backdrop-filter:blur(20px);
-                    padding:3rem;border-radius:16px;text-align:center;color:white;
-                    border:1px solid rgba(99,102,241,0.25)'>
-            <div style='font-size:2rem;margin-bottom:.5rem'>🔬</div>
-            <div style='font-size:1.3rem;font-weight:700;margin-bottom:.5rem'>No Data Loaded</div>
-            <div style='opacity:.6;font-size:.95rem'>Upload a dataset first to use Advanced Analytics!</div>
-        </div>
-        """, unsafe_allow_html=True)
+        st.title("🔬 Advanced Analytics")
+        st.info("📂 Upload a dataset first to use Advanced Analytics.")
     else:
         with open("_pages/advanced_analytics.py", encoding="utf-8") as _f:
             exec(compile(_f.read(), "_pages/advanced_analytics.py", "exec"))
@@ -1504,16 +1035,8 @@ elif menu == "📡 Live Visualization":
 
 elif menu == "🔮 AutoML":
     if st.session_state.df is None:
-        st.markdown("""
-        <div style='background:linear-gradient(135deg,rgba(6,182,212,0.15),rgba(59,130,246,0.1));
-                    backdrop-filter:blur(20px);
-                    padding:3rem;border-radius:16px;text-align:center;color:white;
-                    border:1px solid rgba(6,182,212,0.25)'>
-            <div style='font-size:2rem;margin-bottom:.5rem'>🔮</div>
-            <div style='font-size:1.3rem;font-weight:700;margin-bottom:.5rem'>AutoML Ready</div>
-            <div style='opacity:.6;font-size:.95rem'>Upload a dataset to start automated machine learning!</div>
-        </div>
-        """, unsafe_allow_html=True)
+        st.title("🔮 AutoML Studio")
+        st.info("📂 Upload a dataset to start automated machine learning.")
     else:
         with open("_pages/automl.py", encoding="utf-8") as _f:
             exec(compile(_f.read(), "_pages/automl.py", "exec"))
@@ -1541,17 +1064,9 @@ elif menu == "⚙️ Settings":
     _smod.run()
 
 elif menu == "🛠️ Debug Agent":
-    # Admin-only access
     if _current_user.get("role") != "admin":
-        st.markdown("""
-        <div style='background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.25);
-            border-radius:16px;padding:3rem 2rem;text-align:center;margin-top:2rem'>
-          <div style='font-size:3.5rem;margin-bottom:1rem'>🛡️</div>
-          <div style='font-size:1.4rem;font-weight:800;color:#fca5a5;margin-bottom:.5rem'>
-            Admin Access Required</div>
-          <div style='color:rgba(255,255,255,0.45);font-size:.95rem'>
-            The Debug Agent is restricted to administrators only.</div>
-        </div>""", unsafe_allow_html=True)
+        st.title("🛡️ Admin Access Required")
+        st.error("The Debug Agent is restricted to administrators only.")
     else:
         import importlib.util as _ilu_dbg, sys as _sys_dbg
         _dbg_key = "_pages.debug_agent"
@@ -1564,14 +1079,5 @@ elif menu == "🛠️ Debug Agent":
         _dbg_mod.run()
 
 # Footer
-st.markdown("---")
-st.markdown("""
-<div style='text-align:center;padding:2rem 0;'>
-    <div style='color:rgba(241,245,249,0.25);font-size:.85rem'>
-        Powered by Multi-Agent AI System &nbsp;·&nbsp; Built with Streamlit &amp; OpenAI GPT-4
-    </div>
-    <div style='color:rgba(241,245,249,0.15);font-size:.78rem;margin-top:.3rem'>
-        Version 2.0.0 &nbsp;·&nbsp; © 2026 AI Data Analyst Platform
-    </div>
-</div>
-""", unsafe_allow_html=True)
+st.divider()
+st.caption("Powered by Multi-Agent AI · Built with Streamlit & OpenAI GPT-4 · v2.0.0 · © 2026 COGNIDATA — LLM Powered Data Analyst")

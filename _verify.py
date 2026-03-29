@@ -1,0 +1,10 @@
+import os
+css = open("assets/styles.css", encoding="utf-8").read()
+login = open("ui/login_page.py", encoding="utf-8").read()
+print(f"CSS file: {len(css):,} chars, modified: {os.path.getmtime('assets/styles.css'):.0f}")
+print(f"Has --bg:#0e1117: {'--bg:#0e1117' in css}")
+print(f"Has .card class: {'.card{' in css}")
+print(f"Has scanline: {'scanline' in css}")
+print(f"Login has scanline: {'scanline' in login}")
+print(f"Login has blur(40px): {'blur(40px)' in login}")
+print(f"Login has dot grid: {'dot' in login.lower() or 'background-image:radial-gradient' in login}")

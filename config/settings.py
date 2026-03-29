@@ -7,7 +7,7 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///analytics.db")
 
 # App settings
-APP_TITLE = "AI Data Analyst Platform"
+APP_TITLE = "COGNIDATA — LLM Powered Data Analyst"
 APP_LAYOUT = "wide"
 
 # AI settings

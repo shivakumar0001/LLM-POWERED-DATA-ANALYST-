@@ -7,8 +7,8 @@ import plotly.express as px
 import plotly.graph_objects as go
 import numpy as np
 
-st.markdown("""
-<style>
+# ── CSS injected every render (Streamlit re-renders DOM on each rerun) ────────
+st.markdown("""<style>
 .insight-box{background:linear-gradient(135deg,#667eea 0%,#764ba2 100%);
     padding:1rem;border-radius:8px;color:white;margin:.5rem 0}
 </style>""", unsafe_allow_html=True)
@@ -22,9 +22,14 @@ st.markdown("""
 if st.session_state.get("df") is None:
     st.warning("Please upload a dataset first from the main app!")
 else:
-    df = st.session_state.df.copy()
+    # Use a view — never mutate session df
+    df = st.session_state.df
     numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
     cat_cols     = df.select_dtypes(include=["object"]).columns.tolist()
+
+    # Cache expensive correlation matrix
+    @st.cache_data(ttl=300, show_spinner=False)
+    def _corr(df): return df.select_dtypes(include="number").corr()
 
     tab1, tab2, tab3, tab4, tab5 = st.tabs([
         "📊 Multi-Chart Dashboard", "🔍 Deep Dive Analysis",
@@ -56,10 +61,10 @@ else:
                 cy_opts = [c for c in numeric_cols if c != cx] or numeric_cols
                 cy = st.selectbox("Scatter Y-axis", cy_opts, key="scatter_y")
                 try:
-                    fig = px.scatter(df, x=cx, y=cy, title=f"{cy} vs {cx}",
+                    fig = px.scatter(df.sample(min(1000, len(df))), x=cx, y=cy, title=f"{cy} vs {cx}",
                                      color_discrete_sequence=["#f093fb"], trendline="ols")
                 except Exception:
-                    fig = px.scatter(df, x=cx, y=cy, title=f"{cy} vs {cx}",
+                    fig = px.scatter(df.sample(min(1000, len(df))), x=cx, y=cy, title=f"{cy} vs {cx}",
                                      color_discrete_sequence=["#f093fb"])
                 fig.update_layout(template="plotly_dark", height=350)
                 st.plotly_chart(fig, use_container_width=True)
@@ -122,7 +127,7 @@ else:
     # ── Tab 3 ─────────────────────────────────────────────────────────────────
     with tab3:
         st.markdown("### 📈 Trend Analysis")
-        _df3 = df.copy()
+        _df3 = df  # use view, not copy — date parsing creates new column only if needed
 
         # Only try to parse date from non-numeric string columns
         date_cols = _df3.select_dtypes(include=["datetime64"]).columns.tolist()
@@ -247,7 +252,7 @@ else:
                             continue
                     if len(numeric_cols) >= 2:
                         try:
-                            corr_matrix = df[numeric_cols].corr()
+                            corr_matrix = _corr(df)
                             pairs = [
                                 (corr_matrix.columns[i], corr_matrix.columns[j], corr_matrix.iloc[i,j])
                                 for i in range(len(corr_matrix.columns))

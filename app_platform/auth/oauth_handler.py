@@ -56,10 +56,9 @@ def _upsert_oauth_user(provider: str, oauth_id: str, email: str, name: str) -> t
             )
             conn.commit()
             row = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
-            try:
-                notify_new_user(dict(row))
-            except Exception:
-                pass
+            import threading
+            _new_user = dict(row)
+            threading.Thread(target=lambda: notify_new_user(_new_user), daemon=True).start()
 
     # Update last_login
     conn.execute(
@@ -70,11 +69,18 @@ def _upsert_oauth_user(provider: str, oauth_id: str, email: str, name: str) -> t
 
     user = dict(row)
     token = create_session(user["id"])
-    try:
-        log_activity(user["id"], "oauth_login", f"OAuth login via {provider}")
-        notify_user_login(user)
-    except Exception:
-        pass
+    # Run post-login tasks in background — don't block the redirect
+    import threading
+    def _bg():
+        try:
+            log_activity(user["id"], "oauth_login", f"OAuth login via {provider}")
+        except Exception:
+            pass
+        try:
+            notify_user_login(user)
+        except Exception:
+            pass
+    threading.Thread(target=_bg, daemon=True).start()
     return token, user
 
 

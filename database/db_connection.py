@@ -14,8 +14,11 @@ def get_conn() -> sqlite3.Connection:
         _local.conn.row_factory = sqlite3.Row
         _local.conn.execute("PRAGMA journal_mode=WAL")
         _local.conn.execute("PRAGMA foreign_keys=ON")
-        _local.conn.execute("PRAGMA cache_size=-8000")   # 8 MB page cache
+        _local.conn.execute("PRAGMA cache_size=-16000")  # 16 MB page cache
         _local.conn.execute("PRAGMA synchronous=NORMAL") # faster writes
+        _local.conn.execute("PRAGMA temp_store=MEMORY")  # temp tables in RAM
+        _local.conn.execute("PRAGMA mmap_size=268435456") # 256 MB memory-mapped I/O
+        _local.conn.execute("PRAGMA optimize")           # auto query planner hints
     return _local.conn
 
 
@@ -111,14 +114,20 @@ def init_db():
     );
 
     -- Performance indexes
-    CREATE INDEX IF NOT EXISTS idx_sessions_token     ON sessions(token);
-    CREATE INDEX IF NOT EXISTS idx_sessions_user_id   ON sessions(user_id);
-    CREATE INDEX IF NOT EXISTS idx_activity_user_id   ON user_activity(user_id);
-    CREATE INDEX IF NOT EXISTS idx_activity_created   ON user_activity(created_at);
-    CREATE INDEX IF NOT EXISTS idx_activity_action    ON user_activity(action);
-    CREATE INDEX IF NOT EXISTS idx_admin_notif_read    ON admin_notifications(read);
-    CREATE INDEX IF NOT EXISTS idx_notif_user_id      ON notifications(user_id);
-    CREATE INDEX IF NOT EXISTS idx_feedback_user_id   ON feedback(user_id);
+    CREATE INDEX IF NOT EXISTS idx_sessions_token       ON sessions(token);
+    CREATE INDEX IF NOT EXISTS idx_sessions_user_id     ON sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_sessions_expires     ON sessions(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_activity_user_id     ON user_activity(user_id);
+    CREATE INDEX IF NOT EXISTS idx_activity_created     ON user_activity(created_at);
+    CREATE INDEX IF NOT EXISTS idx_activity_action      ON user_activity(action);
+    CREATE INDEX IF NOT EXISTS idx_activity_user_date   ON user_activity(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_admin_notif_read     ON admin_notifications(read);
+    CREATE INDEX IF NOT EXISTS idx_admin_notif_created  ON admin_notifications(created_at);
+    CREATE INDEX IF NOT EXISTS idx_notif_user_id        ON notifications(user_id);
+    CREATE INDEX IF NOT EXISTS idx_notif_user_read      ON notifications(user_id, read);
+    CREATE INDEX IF NOT EXISTS idx_feedback_user_id     ON feedback(user_id);
+    CREATE INDEX IF NOT EXISTS idx_users_email          ON users(email);
+    CREATE INDEX IF NOT EXISTS idx_users_oauth          ON users(oauth_provider, oauth_id);
     """)
     conn.commit()
 
